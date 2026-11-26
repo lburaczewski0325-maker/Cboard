@@ -7,6 +7,8 @@ import { buildZipArchiveDetailed, type ZipEntryInput } from './androidBinary.ts'
 
 const APK_SIG_BLOCK_MAGIC = Buffer.from('APK Sig Block 42', 'ascii');
 const APK_SIGNATURE_SCHEME_V2_BLOCK_ID = 0x7109871a;
+const APK_SIGNATURE_SCHEME_V3_BLOCK_ID = 0xf05368c0;
+const VERITY_PADDING_BLOCK_ID = 0x42726577;
 const SIGNATURE_RSA_PKCS1_V15_WITH_SHA256 = 0x0104;
 const ONE_MB = 1024 * 1024;
 
@@ -21,16 +23,23 @@ export interface SigningMaterial {
 
 const cachedMaterial = new Map<string, SigningMaterial>();
 
+function getPersistentKeyDir(channel: string): string {
+  const baseDir = process.env.CEYBOARD_KEYSTORE_DIR || path.resolve(process.cwd(), '.ceyboard-keys');
+  return path.join(baseDir, channel);
+}
+
 export function getOrCreateSigningMaterial(channel: string): SigningMaterial {
   const existing = cachedMaterial.get(channel);
   if (existing) return existing;
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `ceyboard-sign-${channel}-`));
-  try {
-    const keyPath = path.join(tmpDir, 'release.key.pem');
-    const certPath = path.join(tmpDir, 'release.cert.pem');
-    const ksPath = path.join(tmpDir, 'release.keystore');
+  const keyDir = getPersistentKeyDir(channel);
+  const keyPath = path.join(keyDir, 'release.key.pem');
+  const certPath = path.join(keyDir, 'release.cert.pem');
+  const ksPath = path.join(keyDir, 'release.keystore');
 
+  fs.mkdirSync(keyDir, { recursive: true });
+
+  if (!fs.existsSync(keyPath) || !fs.existsSync(certPath) || !fs.existsSync(ksPath)) {
     execFileSync(
       'openssl',
       [
@@ -70,31 +79,29 @@ export function getOrCreateSigningMaterial(channel: string): SigningMaterial {
       ],
       { stdio: 'pipe' }
     );
-
-    const privateKeyPem = fs.readFileSync(keyPath, 'utf8');
-    const certPem = fs.readFileSync(certPath, 'utf8');
-    const keystoreBytes = new Uint8Array(fs.readFileSync(ksPath));
-
-    const x509 = new crypto.X509Certificate(certPem);
-    const certDer = new Uint8Array(x509.raw);
-    const spkiDer = new Uint8Array(
-      crypto.createPublicKey(certPem).export({ type: 'spki', format: 'der' })
-    );
-    const fingerprintSha256 = crypto.createHash('sha256').update(certDer).digest('hex');
-
-    const material: SigningMaterial = {
-      privateKeyPem,
-      certPem,
-      certDer,
-      spkiDer,
-      keystoreBytes,
-      fingerprintSha256,
-    };
-    cachedMaterial.set(channel, material);
-    return material;
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+
+  const privateKeyPem = fs.readFileSync(keyPath, 'utf8');
+  const certPem = fs.readFileSync(certPath, 'utf8');
+  const keystoreBytes = new Uint8Array(fs.readFileSync(ksPath));
+
+  const x509 = new crypto.X509Certificate(certPem);
+  const certDer = new Uint8Array(x509.raw);
+  const spkiDer = new Uint8Array(
+    crypto.createPublicKey(certPem).export({ type: 'spki', format: 'der' })
+  );
+  const fingerprintSha256 = crypto.createHash('sha256').update(certDer).digest('hex');
+
+  const material: SigningMaterial = {
+    privateKeyPem,
+    certPem,
+    certDer,
+    spkiDer,
+    keystoreBytes,
+    fingerprintSha256,
+  };
+  cachedMaterial.set(channel, material);
+  return material;
 }
 
 function signCmsDetached(content: Uint8Array, material: SigningMaterial): Uint8Array {
@@ -209,7 +216,7 @@ export function buildSignedApk(
   const enc = new TextEncoder();
 
   // 1. JAR v1 Signature: META-INF/MANIFEST.MF + META-INF/CERT.SF + META-INF/CERT.RSA
-  const manifestHeader = 'Manifest-Version: 1.0\r\nCreated-By: Ceyboard APK Compiler 2.4\r\n\r\n';
+  const manifestHeader = 'Manifest-Version: 1.0\r\nCreated-By: Ceyboard APK Compiler 2.5\r\n\r\n';
   const manifestSections: string[] = [];
   const sfSections: string[] = [];
 
@@ -231,9 +238,9 @@ export function buildSignedApk(
 
   const sfText =
     `Signature-Version: 1.0\r\n` +
-    `Created-By: Ceyboard APK Signer 2.4\r\n` +
+    `Created-By: Ceyboard APK Signer 2.5\r\n` +
     `SHA-256-Digest-Manifest: ${manifestDigest}\r\n` +
-    `X-Android-APK-Signed: 2\r\n\r\n` +
+    `X-Android-APK-Signed: 2, 3\r\n\r\n` +
     sfSections.join('');
   const sfBytes = enc.encode(sfText);
   const rsaBytes = signCmsDetached(sfBytes, material);
@@ -251,44 +258,81 @@ export function buildSignedApk(
   const sec3 = zip.archive.subarray(zip.centralDirectoryOffset, zip.eocdOffset);
   const sec4Original = zip.archive.subarray(zip.eocdOffset);
 
-  // 3. Compute APK Signature Scheme v2 digest (over sec1, sec3, sec4 with CD offset pointing to signing block start)
+  // 3. Compute APK Signature Scheme v2 & v3 content digest
   const contentDigest = computeApkV2Digest(sec1, sec3, sec4Original);
 
-  // Build v2 signed_data:
-  // digests: len32(len32(u32(algId) + len32(digest)))
   const digestEntry = lenPrefixed32(
     concatBytes([u32le(SIGNATURE_RSA_PKCS1_V15_WITH_SHA256), lenPrefixed32(contentDigest)])
   );
   const digestsSeq = lenPrefixed32(digestEntry);
   const certsSeq = lenPrefixed32(lenPrefixed32(material.certDer));
   const additionalAttrs = lenPrefixed32(new Uint8Array(0));
-  const signedData = concatBytes([digestsSeq, certsSeq, additionalAttrs]);
 
-  // Sign signedData with RSA-PKCS1-v1.5 SHA-256
-  const sigBytes = new Uint8Array(
-    crypto.sign('sha256', signedData, material.privateKeyPem)
+  // Build APK Signature Scheme v2 block (0x7109871a)
+  const v2SignedData = concatBytes([digestsSeq, certsSeq, additionalAttrs]);
+  const v2SigBytes = new Uint8Array(
+    crypto.sign('sha256', v2SignedData, material.privateKeyPem)
   );
-
-  const sigEntry = lenPrefixed32(
-    concatBytes([u32le(SIGNATURE_RSA_PKCS1_V15_WITH_SHA256), lenPrefixed32(sigBytes)])
+  const v2SigsSeq = lenPrefixed32(
+    lenPrefixed32(
+      concatBytes([u32le(SIGNATURE_RSA_PKCS1_V15_WITH_SHA256), lenPrefixed32(v2SigBytes)])
+    )
   );
-  const sigsSeq = lenPrefixed32(sigEntry);
-  const signer = concatBytes([
-    lenPrefixed32(signedData),
-    sigsSeq,
+  const v2Signer = concatBytes([
+    lenPrefixed32(v2SignedData),
+    v2SigsSeq,
     lenPrefixed32(material.spkiDer),
   ]);
-  const v2BlockValue = lenPrefixed32(lenPrefixed32(signer));
+  const v2BlockValue = lenPrefixed32(lenPrefixed32(v2Signer));
+  const v2PairBody = concatBytes([u32le(APK_SIGNATURE_SCHEME_V2_BLOCK_ID), v2BlockValue]);
+  const v2Pair = concatBytes([u64le(v2PairBody.length), v2PairBody]);
 
-  // Pair: uint64 pairLen + uint32 id + v2BlockValue
-  const pairBody = concatBytes([u32le(APK_SIGNATURE_SCHEME_V2_BLOCK_ID), v2BlockValue]);
-  const pair = concatBytes([u64le(pairBody.length), pairBody]);
+  // Build APK Signature Scheme v3 block (0xf05368c0, API 26..0x7fffffff)
+  const MIN_SDK = 26;
+  const MAX_SDK = 0x7fffffff;
+  const v3SignedData = concatBytes([
+    digestsSeq,
+    certsSeq,
+    u32le(MIN_SDK),
+    u32le(MAX_SDK),
+    additionalAttrs,
+  ]);
+  const v3SigBytes = new Uint8Array(
+    crypto.sign('sha256', v3SignedData, material.privateKeyPem)
+  );
+  const v3SigsSeq = lenPrefixed32(
+    lenPrefixed32(
+      concatBytes([u32le(SIGNATURE_RSA_PKCS1_V15_WITH_SHA256), lenPrefixed32(v3SigBytes)])
+    )
+  );
+  const v3Signer = concatBytes([
+    lenPrefixed32(v3SignedData),
+    u32le(MIN_SDK),
+    u32le(MAX_SDK),
+    v3SigsSeq,
+    lenPrefixed32(material.spkiDer),
+  ]);
+  const v3BlockValue = lenPrefixed32(lenPrefixed32(v3Signer));
+  const v3PairBody = concatBytes([u32le(APK_SIGNATURE_SCHEME_V3_BLOCK_ID), v3BlockValue]);
+  const v3Pair = concatBytes([u64le(v3PairBody.length), v3PairBody]);
 
-  // APK Signing Block: uint64 size_of_block + pair + uint64 size_of_block + magic(16)
-  const sizeOfBlock = pair.length + 8 + 16;
+  // 4. Add Verity Padding Block (0x42726577) so cdOffset is 4096-byte page aligned (apksigner standard)
+  const pairsList: Uint8Array[] = [v2Pair, v3Pair];
+  const baseBlockLen = 8 + v2Pair.length + v3Pair.length + 8 + 16;
+  const rem = (sec1.length + baseBlockLen) % 4096;
+  if (rem !== 0) {
+    let padTotal = 4096 - rem;
+    if (padTotal < 12) padTotal += 4096;
+    const zeroLen = padTotal - 12;
+    const padPairBody = concatBytes([u32le(VERITY_PADDING_BLOCK_ID), new Uint8Array(zeroLen)]);
+    pairsList.push(concatBytes([u64le(padPairBody.length), padPairBody]));
+  }
+
+  const allPairs = concatBytes(pairsList);
+  const sizeOfBlock = allPairs.length + 8 + 16;
   const signingBlock = concatBytes([
     u64le(sizeOfBlock),
-    pair,
+    allPairs,
     u64le(sizeOfBlock),
     APK_SIG_BLOCK_MAGIC,
   ]);
@@ -312,6 +356,7 @@ export interface ApkIntegrityReport {
   hasValidDex: boolean;
   hasV1Signature: boolean;
   hasV2SignatureValid: boolean;
+  hasV3SignatureValid: boolean;
   cdOffset: number;
   signingBlockOffset: number;
 }
@@ -330,6 +375,7 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
   const magicSlice = apkBytes.subarray(cdOffset - 16, cdOffset);
   const hasMagic = Buffer.from(magicSlice).equals(APK_SIG_BLOCK_MAGIC);
   let hasV2SignatureValid = false;
+  let hasV3SignatureValid = false;
   let signingBlockOffset = cdOffset;
 
   if (hasMagic) {
@@ -338,21 +384,28 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
     const leadingSize = Number(view.getBigUint64(signingBlockOffset, true));
 
     if (leadingSize === trailingSize && signingBlockOffset > 0) {
+      // Recompute content digest with EOCD patched to signingBlockOffset
+      const sec1 = apkBytes.subarray(0, signingBlockOffset);
+      const sec3 = apkBytes.subarray(cdOffset, cdOffset + cdSize);
+      const sec4 = new Uint8Array(apkBytes.subarray(eocdOffset));
+      new DataView(sec4.buffer).setUint32(16, signingBlockOffset, true);
+      const expectedDigest = computeApkV2Digest(sec1, sec3, sec4);
+
       let cursor = signingBlockOffset + 8;
       const pairsEnd = cdOffset - 24;
       while (cursor + 12 <= pairsEnd) {
         const pairLen = Number(view.getBigUint64(cursor, true));
         const pairId = view.getUint32(cursor + 8, true);
-        if (pairId === APK_SIGNATURE_SCHEME_V2_BLOCK_ID) {
+
+        if (pairId === APK_SIGNATURE_SCHEME_V2_BLOCK_ID || pairId === APK_SIGNATURE_SCHEME_V3_BLOCK_ID) {
+          const isV3 = pairId === APK_SIGNATURE_SCHEME_V3_BLOCK_ID;
           const valStart = cursor + 12;
-          const signersLen = view.getUint32(valStart, true);
           const firstSignerLen = view.getUint32(valStart + 4, true);
           const signerStart = valStart + 8;
           const signedDataLen = view.getUint32(signerStart, true);
           const signedDataStart = signerStart + 4;
           const signedData = apkBytes.subarray(signedDataStart, signedDataStart + signedDataLen);
 
-          // Parse digests, cert, signature, publicKey
           const sdv = new DataView(signedData.buffer, signedData.byteOffset, signedData.byteLength);
           const digestsSeqLen = sdv.getUint32(0, true);
           const firstDigestLen = sdv.getUint32(4, true);
@@ -365,7 +418,8 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
           const certLen = sdv.getUint32(certsOffset + 4, true);
           const certDer = signedData.subarray(certsOffset + 8, certsOffset + 8 + certLen);
 
-          const sigsOffset = signedDataStart + signedDataLen;
+          // In v3, signer has extra 8 bytes (minSdk + maxSdk) between signedData and signatures
+          const sigsOffset = signedDataStart + signedDataLen + (isV3 ? 8 : 0);
           const sigsSeqLen = view.getUint32(sigsOffset, true);
           const sigItemLen = view.getUint32(sigsOffset + 4, true);
           const sigBytesLen = view.getUint32(sigsOffset + 12, true);
@@ -374,13 +428,6 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
           const pubOffset = sigsOffset + 4 + sigsSeqLen;
           const pubLen = view.getUint32(pubOffset, true);
           const pubDer = apkBytes.subarray(pubOffset + 4, pubOffset + 4 + pubLen);
-
-          // Recompute content digest with EOCD patched to signingBlockOffset
-          const sec1 = apkBytes.subarray(0, signingBlockOffset);
-          const sec3 = apkBytes.subarray(cdOffset, cdOffset + cdSize);
-          const sec4 = new Uint8Array(apkBytes.subarray(eocdOffset));
-          new DataView(sec4.buffer).setUint32(16, signingBlockOffset, true);
-          const expectedDigest = computeApkV2Digest(sec1, sec3, sec4);
 
           const pubKey = crypto.createPublicKey({
             key: Buffer.from(pubDer),
@@ -404,9 +451,9 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
             certMatchesPub &&
             digestMatches
           ) {
-            hasV2SignatureValid = true;
+            if (isV3) hasV3SignatureValid = true;
+            else hasV2SignatureValid = true;
           }
-          break;
         }
         cursor += 8 + pairLen;
       }
@@ -458,6 +505,7 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
     hasValidDex,
     hasV1Signature: hasManifestMf && hasCertSf && hasCertRsa,
     hasV2SignatureValid,
+    hasV3SignatureValid,
     cdOffset,
     signingBlockOffset,
   };

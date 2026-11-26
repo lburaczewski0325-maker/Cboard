@@ -38,27 +38,27 @@ export interface ApkReleaseInfo {
 
 export const APK_RELEASES: Record<UpdateChannel, ApkReleaseInfo> = {
   stable: {
-    version: '2.5.0',
-    versionCode: 250,
+    version: '2.5.1',
+    versionCode: 251,
     channel: 'stable',
     releasedAt: '2026-11-26',
     sizeBytes: 384_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
     releaseNotes:
-      'Full Android InputMethodService keyboard, one-tap in-keyboard auto-updater, ECDH P-256 key vault, EN↔ES live translation, voice-to-text, and clipboard auto-wipe.',
-    filename: 'Ceyboard-v2.5.0-release.apk',
+      'Galaxy A16 / One UI 6–7 compatibility (v1+v2+v3 persistent keystore signing, 4KB aligned, API 34 target), conflict-free side-by-side package option, and full Android InputMethodService.',
+    filename: 'Ceyboard-v2.5.1-release.apk',
     keystoreFilename: 'ceyboard-release.keystore',
   },
   beta: {
-    version: '2.6.0-rc1',
-    versionCode: 260,
+    version: '2.6.0-rc2',
+    versionCode: 261,
     channel: 'beta',
     releasedAt: '2026-11-26',
     sizeBytes: 392_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
     releaseNotes:
-      'Android 15/16 edge-to-edge IME insets, one-tap keyboard auto-updater, Samsung Galaxy layout alignment, and dark mode tuning.',
-    filename: 'Ceyboard-v2.6.0-rc1.apk',
+      'Android 15/16 edge-to-edge IME insets, v3 APK signing, one-tap keyboard auto-updater, Samsung Galaxy layout alignment, and dark mode tuning.',
+    filename: 'Ceyboard-v2.6.0-rc2.apk',
     keystoreFilename: 'ceyboard-beta.keystore',
   },
 };
@@ -115,6 +115,7 @@ const ATTR = {
   imeSubtypeLocale: 0x010102ee,
   supportsRtl: 0x010103af,
   extractNativeLibs: 0x010104ea,
+  usesCleartextTraffic: 0x010104ec,
 } as const;
 
 function buildFallbackLauncherPng(): Uint8Array {
@@ -232,7 +233,8 @@ class CeyboardInputMethodService : InputMethodService() {
 
 export function buildCeyboardApkBytes(
   release: ApkReleaseInfo,
-  serverUrl = process.env.APP_URL || 'https://ais-dev-rmevzkoipr5v5xbx4j4mx6-300696030601.us-east1.run.app'
+  serverUrl = process.env.APP_URL || 'https://ais-dev-rmevzkoipr5v5xbx4j4mx6-300696030601.us-east1.run.app',
+  packageName = 'com.ceyboard.ime'
 ): Uint8Array {
   const enc = new TextEncoder();
 
@@ -254,7 +256,7 @@ export function buildCeyboardApkBytes(
       },
       {
         name: 'package',
-        value: { type: 'string', value: 'com.ceyboard.ime' },
+        value: { type: 'string', value: packageName },
       },
     ],
     children: [
@@ -271,7 +273,7 @@ export function buildCeyboardApkBytes(
             ns: ANDROID_NS,
             name: 'targetSdkVersion',
             resId: ATTR.targetSdkVersion,
-            value: { type: 'int', value: 35 },
+            value: { type: 'int', value: 34 },
           },
         ],
       },
@@ -334,6 +336,12 @@ export function buildCeyboardApkBytes(
             ns: ANDROID_NS,
             name: 'extractNativeLibs',
             resId: ATTR.extractNativeLibs,
+            value: { type: 'bool', value: false },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'usesCleartextTraffic',
+            resId: ATTR.usesCleartextTraffic,
             value: { type: 'bool', value: true },
           },
         ],
@@ -398,6 +406,12 @@ export function buildCeyboardApkBytes(
                 name: 'name',
                 resId: ATTR.name,
                 value: { type: 'string', value: 'com.ceyboard.ime.CeyboardInputMethodService' },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'icon',
+                resId: ATTR.icon,
+                value: { type: 'ref', value: RES_ID_MIPMAP_LAUNCHER },
               },
               {
                 ns: ANDROID_NS,
@@ -522,7 +536,7 @@ export function buildCeyboardApkBytes(
 
   // 3. Binary resources.arsc
   const resourcesArsc = encodeResourcesArsc({
-    packageName: 'com.ceyboard.ime',
+    packageName,
     appName: 'Ceyboard',
     iconResPath: 'res/mipmap-mdpi/ic_launcher.png',
     methodXmlPath: 'res/xml/method.xml',
@@ -544,9 +558,9 @@ export function buildCeyboardApkBytes(
   const configJson = JSON.stringify(
     {
       appName: 'Ceyboard',
-      packageName: 'com.ceyboard.ime',
+      packageName,
       minSdk: 26,
-      targetSdk: 35,
+      targetSdk: 34,
       version: release.version,
       versionCode: release.versionCode,
       channel: release.channel,

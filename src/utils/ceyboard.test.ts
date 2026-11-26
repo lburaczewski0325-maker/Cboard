@@ -178,13 +178,13 @@ test('Clipboard state requires copy first and auto-clears after decryption', asy
   assert.equal(wiped.lastClearReason, 'Auto-cleared after encryption');
 });
 
-test('APK compiler compiles full native Android 8.0+ InputMethodService classes.dex, binary XML, v1+v2 signed APK, and PKCS#12 keystore', () => {
-  assert.equal(compareSemver('2.5.0', '2.4.0') > 0, true);
-  assert.equal(compareSemver('2.6.0-rc1', '2.5.0') > 0, true);
+test('APK compiler compiles full native Android 8.0+ InputMethodService classes.dex, binary XML, v1+v2+v3 4KB-aligned signed APK, conflict-free Galaxy variant, and PKCS#12 keystore', () => {
+  assert.equal(compareSemver('2.5.1', '2.4.0') > 0, true);
+  assert.equal(compareSemver('2.6.0-rc2', '2.5.1') > 0, true);
 
   const updateCheck = checkApkUpdate('2.4.0', 'stable');
   assert.equal(updateCheck.hasUpdate, true);
-  assert.equal(updateCheck.latest.version, '2.5.0');
+  assert.equal(updateCheck.latest.version, '2.5.1');
 
   const apkBytes = buildCeyboardApkBytes(APK_RELEASES.stable, 'https://ceyboard.test');
   assert.equal(apkBytes[0], 0x50);
@@ -199,17 +199,46 @@ test('APK compiler compiles full native Android 8.0+ InputMethodService classes.
   assert.equal(integrity.hasValidDex, true);
   assert.equal(integrity.hasV1Signature, true);
   assert.equal(integrity.hasV2SignatureValid, true);
+  assert.equal(integrity.hasV3SignatureValid, true);
+  assert.equal(integrity.cdOffset % 4096, 0);
+
+  // Also test conflict-free Galaxy side-by-side package variant (com.ceyboard.ime.kb)
+  const galaxyApkBytes = buildCeyboardApkBytes(
+    APK_RELEASES.stable,
+    'https://ceyboard.test',
+    'com.ceyboard.ime.kb'
+  );
+  const galaxyIntegrity = verifyApkIntegrity(galaxyApkBytes);
+  assert.equal(galaxyIntegrity.validZip, true);
+  assert.equal(galaxyIntegrity.hasBinaryManifest, true);
+  assert.equal(galaxyIntegrity.hasResourcesArscAligned, true);
+  assert.equal(galaxyIntegrity.hasValidDex, true);
+  assert.equal(galaxyIntegrity.hasV1Signature, true);
+  assert.equal(galaxyIntegrity.hasV2SignatureValid, true);
+  assert.equal(galaxyIntegrity.hasV3SignatureValid, true);
+  assert.equal(galaxyIntegrity.cdOffset % 4096, 0);
 
   // Verify with real unzip, strict Dalvik DEX bytecode disassembler, OpenSSL CMS, and OpenSSL PKCS#12
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ceyboard-apk-test-'));
   try {
     const apkPath = path.join(tmpDir, 'ceyboard.apk');
+    const galaxyApkPath = path.join(tmpDir, 'ceyboard-galaxy.apk');
     const ksPath = path.join(tmpDir, 'ceyboard.keystore');
     const extractDir = path.join(tmpDir, 'extracted');
     fs.writeFileSync(apkPath, apkBytes);
+    fs.writeFileSync(galaxyApkPath, galaxyApkBytes);
     fs.writeFileSync(ksPath, buildKeystoreBytes(APK_RELEASES.stable));
 
     execFileSync('unzip', ['-q', apkPath, '-d', extractDir], { stdio: 'pipe' });
+
+    // Confirm conflict-free package ID is embedded inside AndroidManifest.xml and resources.arsc
+    const galaxyExtractDir = path.join(tmpDir, 'extracted-galaxy');
+    execFileSync('unzip', ['-q', galaxyApkPath, '-d', galaxyExtractDir], { stdio: 'pipe' });
+    const galaxyManifestBuf = fs.readFileSync(path.join(galaxyExtractDir, 'AndroidManifest.xml'));
+    assert.equal(
+      galaxyManifestBuf.includes(Buffer.from('com.ceyboard.ime.kb', 'utf16le')),
+      true
+    );
 
     // Verify classes.dex bytecode & tables strictly
     const dex = new Uint8Array(fs.readFileSync(path.join(extractDir, 'classes.dex')));

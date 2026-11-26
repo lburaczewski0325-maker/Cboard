@@ -83,9 +83,9 @@ export default function App() {
 
   const [installedVersion, setInstalledVersion] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_VERSION_KEY) || '2.5.0';
+      return localStorage.getItem(STORAGE_VERSION_KEY) || '2.5.1';
     } catch {
-      return '2.5.0';
+      return '2.5.1';
     }
   });
 
@@ -483,10 +483,18 @@ export default function App() {
   };
 
   const handleDownloadApk = useCallback(
-    async (channelOverride?: 'stable' | 'beta') => {
+    async (
+      channelOverride?: 'stable' | 'beta',
+      variant: 'standard' | 'galaxy' = 'standard'
+    ) => {
       const channel = channelOverride ?? preferences.updateChannel;
+      const versionStr = channel === 'beta' ? '2.6.0-rc2' : '2.5.1';
       const expectedFilename =
-        channel === 'beta' ? 'Ceyboard-v2.6.0-rc1.apk' : 'Ceyboard-v2.5.0-release.apk';
+        variant === 'galaxy'
+          ? `Ceyboard-Galaxy-v${versionStr}-${channel === 'beta' ? 'beta' : 'release'}.apk`
+          : channel === 'beta'
+          ? 'Ceyboard-v2.6.0-rc2.apk'
+          : 'Ceyboard-v2.5.1-release.apk';
       const expectedKeystore =
         channel === 'beta' ? 'ceyboard-beta.keystore' : 'ceyboard-release.keystore';
 
@@ -508,7 +516,7 @@ export default function App() {
               ? {
                   ...prev,
                   percent: 48,
-                  stageLabel: 'Compiling classes.dex & signing v1 + v2 APK with keystore…',
+                  stageLabel: 'Compiling classes.dex & signing v1 + v2 + v3 APK with keystore…',
                 }
               : prev
           );
@@ -517,7 +525,7 @@ export default function App() {
         const res = await fetch('/api/apk/compile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ channel }),
+          body: JSON.stringify({ channel, variant }),
         });
         clearTimeout(compileTimer);
 
@@ -545,7 +553,7 @@ export default function App() {
           filename: compiled.filename,
           keystoreFilename: compiled.keystoreFilename,
           sha256: compiled.sha256,
-          stageLabel: 'Verifying APK v1/v2 signature & starting device download…',
+          stageLabel: 'Verifying APK v1/v2/v3 signature & starting device download…',
           downloadUrl: compiled.downloadUrl,
           keystoreUrl: compiled.keystoreDownloadUrl,
         });
@@ -609,7 +617,7 @@ export default function App() {
   const handleDownloadProjectZip = useCallback(
     async (channelOverride?: 'stable' | 'beta') => {
       const channel = channelOverride ?? preferences.updateChannel;
-      const version = channel === 'beta' ? '2.6.0-rc1' : '2.5.0';
+      const version = channel === 'beta' ? '2.6.0-rc2' : '2.5.1';
       const filename = `Ceyboard-Android-IME-v${version}.zip`;
 
       setDownloadProgress({

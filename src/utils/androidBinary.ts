@@ -381,7 +381,15 @@ export function encodeBinaryXml(
   let autoLine = 2;
   function emitElement(el: BinaryXmlElement) {
     const line = el.lineNumber ?? autoLine++;
-    const attrs = el.attributes ?? [];
+    const attrs = [...(el.attributes ?? [])].sort((a, b) => {
+      const aHas = a.resId !== undefined ? 0 : 1;
+      const bHas = b.resId !== undefined ? 0 : 1;
+      if (aHas !== bHas) return aHas - bHas;
+      if (a.resId !== undefined && b.resId !== undefined && a.resId !== b.resId) {
+        return a.resId - b.resId;
+      }
+      return a.name.localeCompare(b.name);
+    });
     const size = 36 + attrs.length * 20;
     const startBuf = new Uint8Array(size);
     const dv = new DataView(startBuf.buffer);

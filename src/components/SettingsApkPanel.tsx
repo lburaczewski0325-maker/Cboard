@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
   Download,
   FolderArchive,
+  Keyboard,
   QrCode,
   RefreshCw,
   Share2,
   Shield,
   Smartphone,
+  Terminal,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ApkDownloadProgress, KeyboardPreferences } from '../types/ceyboard';
@@ -30,7 +33,10 @@ interface SettingsApkPanelProps {
   preferences: KeyboardPreferences;
   onUpdatePreferences: (patch: Partial<KeyboardPreferences>) => void;
   downloadProgress: ApkDownloadProgress;
-  onDownloadApk: (channel?: 'stable' | 'beta') => Promise<void>;
+  onDownloadApk: (
+    channel?: 'stable' | 'beta',
+    variant?: 'standard' | 'galaxy'
+  ) => Promise<void>;
   onDownloadProjectZip: (channel?: 'stable' | 'beta') => Promise<void>;
   updateCheck: UpdateCheckState;
   onCheckForUpdates: (simulateOlderVersion?: string) => Promise<void>;
@@ -62,12 +68,18 @@ export function SettingsApkPanel({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [qrSvg, setQrSvg] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedAdb, setCopiedAdb] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   const transferUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/?tab=settings`
       : 'https://ceyboard.app/?tab=settings';
+
+  const adbCommand =
+    downloadProgress.filename && downloadProgress.filename.endsWith('.apk')
+      ? `adb install -r ${downloadProgress.filename}`
+      : `adb install -r Ceyboard-v${preferences.updateChannel === 'beta' ? '2.6.0-rc2-beta' : '2.5.1-release'}.apk`;
 
   useEffect(() => {
     let active = true;
@@ -101,12 +113,22 @@ export function SettingsApkPanel({
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
+  const handleCopyAdbCommand = async () => {
+    try {
+      await navigator.clipboard?.writeText(adbCommand);
+    } catch {
+      // Ignore clipboard restrictions
+    }
+    setCopiedAdb(true);
+    setTimeout(() => setCopiedAdb(false), 1800);
+  };
+
   const handleShareToPhone = async () => {
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: 'Ceyboard — Encrypted Keyboard',
-          text: 'Open Ceyboard on your Android phone to install and sync keys.',
+          title: 'Ceyboard — Encrypted Android Keyboard APK',
+          text: 'Open Ceyboard on your Android phone to download and install the native keyboard APK.',
           url: transferUrl,
         });
         return;
@@ -119,122 +141,22 @@ export function SettingsApkPanel({
 
   return (
     <div data-testid="settings-apk-panel" className="space-y-6">
-      {/* Wireless Transfer & Instant Android Install */}
+      {/* Primary Section: Native Android Keyboard APK & Auto-Update (First so mobile users never mistake Chrome WebAPK for the IME) */}
       <section
-        data-testid="android-transfer-card"
+        data-testid="native-apk-section"
         className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-          <div className="space-y-2.5 flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Transfer &amp; Install on Android
-              </h2>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-              Scan this QR code with your Android camera (Android 10–16) or share the link to open Ceyboard on your phone and install it directly to your home screen as a WebAPK.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              {!isInstalled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isInstallable) {
-                      void install();
-                    } else {
-                      setShowInstallGuide((prev) => !prev);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>
-                    {isInstallable
-                      ? 'Install App on Android'
-                      : isIOS
-                      ? 'Install on iPhone / iPad'
-                      : 'Install on Phone'}
-                  </span>
-                </button>
-              )}
-
-              {isInstalled && (
-                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                  <CheckCircle2 className="w-4 h-4" />
-                  Installed in standalone mode
-                </span>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void handleShareToPhone()}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span>Send to Phone</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleCopyTransferLink()}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedLink ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedLink ? 'Link Copied' : 'Copy Link'}</span>
-              </button>
-            </div>
-
-            {showInstallGuide && !isInstallable && (
-              <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs text-slate-700 dark:text-zinc-300 space-y-1">
-                {isIOS ? (
-                  <p>
-                    In Safari, tap <strong>Share</strong> and choose{' '}
-                    <strong>Add to Home Screen</strong>.
-                  </p>
-                ) : (
-                  <p>
-                    On Android Chrome (Android 10–16): open the link from the QR code, tap the{' '}
-                    <strong>⋮ menu</strong>, and choose <strong>Add to Home screen → Install</strong>. Chrome packages and installs Ceyboard automatically.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Scannable QR Code Container */}
-          <div className="flex flex-col items-center shrink-0">
-            <div
-              aria-label="QR code to open Ceyboard on Android"
-              data-testid="android-transfer-qr"
-              className="w-[144px] h-[144px] p-1.5 rounded-xl bg-white border border-slate-200 dark:border-zinc-700 flex items-center justify-center overflow-hidden"
-              dangerouslySetInnerHTML={qrSvg ? { __html: qrSvg } : undefined}
-            />
-            <span className="mt-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
-              Scan with Android camera
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Android APK Installer & Auto-Update */}
-      <section className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
+              <Keyboard className="w-5 h-5" />
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Android APK &amp; Auto-Update
+                Native Android Keyboard APK &amp; Auto-Update
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                Installed version v{installedVersion} · Android 8.0–16 (API 26–36) · Samsung &amp; Standard · com.ceyboard.ime
+                Installed version v{installedVersion} · Android 8.0–16 (API 26–34) · Samsung Galaxy &amp; Standard · v1/v2/v3 Signed
               </p>
             </div>
           </div>
@@ -258,29 +180,40 @@ export function SettingsApkPanel({
           </div>
         </div>
 
-        {/* Primary APK Download, Native Gradle Project & Update Buttons */}
+        {/* Primary APK Download, Conflict-Free Galaxy APK, Native Gradle Project & Update Buttons */}
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => void onDownloadApk(preferences.updateChannel)}
+            onClick={() => void onDownloadApk(preferences.updateChannel, 'standard')}
             disabled={isBusy}
-            className="px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto px-4 sm:px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 text-center cursor-pointer"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 shrink-0" />
             <span>
               {isBusy
                 ? 'Compiling Native APK & Keystore…'
-                : `Compile & Download Native APK & Keystore (Android 8.0+)`}
+                : 'Compile & Download Native APK & Keystore (Android 8.0+)'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="download-galaxy-apk-btn"
+            onClick={() => void onDownloadApk(preferences.updateChannel, 'galaxy')}
+            disabled={isBusy}
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 text-center cursor-pointer"
+          >
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            <span>Download Conflict-Free Galaxy APK (com.ceyboard.ime.kb)</span>
           </button>
 
           <button
             type="button"
             onClick={() => void onDownloadProjectZip(preferences.updateChannel)}
             disabled={isBusy}
-            className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
           >
-            <FolderArchive className="w-3.5 h-3.5" />
+            <FolderArchive className="w-3.5 h-3.5 shrink-0" />
             <span>Android 15/16 Project (.zip)</span>
           </button>
 
@@ -288,9 +221,9 @@ export function SettingsApkPanel({
             type="button"
             onClick={() => void onCheckForUpdates()}
             disabled={updateCheck.checking || isBusy}
-            className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${updateCheck.checking ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${updateCheck.checking ? 'animate-spin' : ''}`} />
             <span>{updateCheck.checking ? 'Checking…' : 'Check for Updates'}</span>
           </button>
 
@@ -298,14 +231,14 @@ export function SettingsApkPanel({
             type="button"
             onClick={() => void onCheckForUpdates('2.4.0')}
             disabled={updateCheck.checking || isBusy}
-            className="px-3 py-2.5 rounded-xl text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3 py-2.5 rounded-xl text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors cursor-pointer"
           >
             Simulate Older v2.4.0
           </button>
         </div>
 
         <p className="mt-2.5 text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
-          Ceyboard compiles its Kotlin IME service and Android 8.0+ (API 26+) manifest on its own, then automatically downloads the signed native APK and the release keystore file (.keystore) together to your device storage.
+          Compiles a persistent v1 + v2 + v3 signed <code className="font-mono">.apk</code> (4KB aligned, API 26–34) with a real Android <code className="font-mono">InputMethodService</code>, and automatically starts the secondary PKCS#12 <code className="font-mono">.keystore</code> download alongside it.
         </p>
 
         {/* Download / Install Progress Bar */}
@@ -321,7 +254,7 @@ export function SettingsApkPanel({
                   : downloadProgress.stageLabel
                   ? downloadProgress.stageLabel
                   : downloadProgress.status === 'verifying'
-                  ? 'Verifying APK v1/v2 signature…'
+                  ? 'Verifying APK v1/v2/v3 signature…'
                   : downloadProgress.status === 'error'
                   ? 'Compile or download failed'
                   : `Downloading ${downloadProgress.filename}…`}
@@ -392,10 +325,6 @@ export function SettingsApkPanel({
                     )}
                   </div>
                 )}
-
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Android 8.0+ &amp; Samsung Galaxy: open <strong>My Files → Downloads</strong>, tap the <strong>.apk</strong>, and allow <strong>Install unknown apps</strong> for your browser if prompted.
-                </p>
               </div>
             )}
 
@@ -404,6 +333,66 @@ export function SettingsApkPanel({
             )}
           </div>
         )}
+
+        {/* Samsung Galaxy A16 & One UI 6/7 Easy Sideload + Keyboard Activation Guide */}
+        <div
+          data-testid="galaxy-a16-workaround-card"
+          className="mt-4 p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 space-y-2.5"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                Samsung Galaxy A16 &amp; One UI 6/7 Install + Keyboard Activation
+              </p>
+              <p className="text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+                <strong>Important:</strong> Chrome&apos;s <em>Add to Home screen → Install</em> only creates a browser shortcut (WebAPK) — Android will never show a browser shortcut inside Keyboard Settings. Install the downloaded <code className="font-mono">.apk</code> file instead:
+              </p>
+            </div>
+          </div>
+
+          <ol className="list-decimal pl-5 space-y-1 text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+            <li>
+              <strong>Turn off Samsung Auto Blocker temporarily:</strong> Open{' '}
+              <strong>Settings → Security and privacy → Auto Blocker</strong> and switch it{' '}
+              <strong>Off</strong> (Galaxy A16 enables Auto Blocker by default and blocks APK installs).
+            </li>
+            <li>
+              <strong>Install via Samsung My Files (not Chrome&apos;s banner):</strong> Open{' '}
+              <strong>My Files → Downloads</strong>, tap{' '}
+              <code className="font-mono">Ceyboard-v2.5.1-release.apk</code>, and allow{' '}
+              <em>Install unknown apps</em> for My Files if asked.
+            </li>
+            <li>
+              <strong>If your phone says &ldquo;App not installed / conflicts with an existing package&rdquo;:</strong>{' '}
+              tap the green <strong>Download Conflict-Free Galaxy APK (com.ceyboard.ime.kb)</strong> button above and install that file via My Files — it installs cleanly side-by-side without signature conflicts.
+            </li>
+            <li>
+              <strong>Enable Ceyboard as your main keyboard:</strong> Tap <strong>Open</strong> on the installed <strong>Ceyboard</strong> app (or open{' '}
+              <strong>Settings → General management → Keyboard list and default</strong>), toggle{' '}
+              <strong>Ceyboard ON</strong>, then set <strong>Default keyboard → Ceyboard</strong>.
+            </li>
+          </ol>
+
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/80 dark:border-amber-900/50">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-zinc-300 min-w-0">
+              <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <code className="font-mono truncate">{adbCommand}</code>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyAdbCommand()}
+              className="px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 hover:bg-amber-100/60 dark:hover:bg-zinc-800 text-[11px] font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              {copiedAdb ? (
+                <Check className="w-3 h-3 text-emerald-600" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>{copiedAdb ? 'Copied ADB' : 'Copy PC ADB Command'}</span>
+            </button>
+          </div>
+        </div>
 
         {/* Auto-Update Check Result */}
         {updateCheck.checkedAt && (
@@ -427,7 +416,7 @@ export function SettingsApkPanel({
             {updateCheck.hasUpdate && (
               <button
                 type="button"
-                onClick={() => void onDownloadApk(preferences.updateChannel)}
+                onClick={() => void onDownloadApk(preferences.updateChannel, 'standard')}
                 disabled={isBusy}
                 className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-500 dark:text-zinc-950 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -465,6 +454,106 @@ export function SettingsApkPanel({
               }`}
             />
           </button>
+        </div>
+      </section>
+
+      {/* Wireless Phone Transfer QR (Opens this APK download page on phone) */}
+      <section
+        data-testid="android-transfer-card"
+        className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="space-y-2.5 flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-zinc-100">
+                Open on Your Android Phone to Download the APK
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+              Scan this QR code with your Samsung Galaxy camera to open this exact Settings &amp; APK page on your phone, download the <code className="font-mono">.apk</code> into <strong>My Files → Downloads</strong>, and install the real keyboard.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleShareToPhone()}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Send Link to Phone</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyTransferLink()}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedLink ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedLink ? 'Link Copied' : 'Copy APK Page Link'}</span>
+              </button>
+
+              {!isInstalled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isInstallable) {
+                      void install();
+                    } else {
+                      setShowInstallGuide((prev) => !prev);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-400 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>
+                    {isIOS ? 'iPhone Companion Shortcut' : 'Web Companion Shortcut (Non-IME)'}
+                  </span>
+                </button>
+              )}
+
+              {isInstalled && (
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Web companion active
+                </span>
+              )}
+            </div>
+
+            {showInstallGuide && !isInstallable && (
+              <div className="mt-2 p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs text-slate-700 dark:text-zinc-300 space-y-1">
+                {isIOS ? (
+                  <p>
+                    In Safari, tap <strong>Share</strong> and choose{' '}
+                    <strong>Add to Home Screen</strong> for the key vault companion app.
+                  </p>
+                ) : (
+                  <p>
+                    For a system-wide Android keyboard, always tap{' '}
+                    <strong>Compile &amp; Download Native APK</strong> above and open it from{' '}
+                    <strong>My Files → Downloads</strong>. Chrome&apos;s home-screen shortcut only saves the web vault companion.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Scannable QR Code Container */}
+          <div className="flex flex-col items-center shrink-0">
+            <div
+              aria-label="QR code to open Ceyboard APK downloader on Android"
+              data-testid="android-transfer-qr"
+              className="w-[144px] h-[144px] p-1.5 rounded-xl bg-white border border-slate-200 dark:border-zinc-700 flex items-center justify-center overflow-hidden"
+              dangerouslySetInnerHTML={qrSvg ? { __html: qrSvg } : undefined}
+            />
+            <span className="mt-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+              Scan with phone camera
+            </span>
+          </div>
         </div>
       </section>
 
