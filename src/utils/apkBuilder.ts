@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import {
-  buildMinimalDex,
   buildZipArchive,
   crc32,
   encodeBinaryXml,
@@ -11,10 +10,17 @@ import {
 import {
   buildSignedApk,
   getOrCreateSigningMaterial,
-  verifyApkIntegrity,
+  verifyApkIntegrity as baseVerifyApkIntegrity,
 } from './apkSigner.ts';
+import { buildCeyboardDexProgram } from './ceyboardDexProgram.ts';
+import { verifyDexBytecode } from './dexVerifier.ts';
 
-export { buildZipArchive, crc32, verifyApkIntegrity };
+export { buildZipArchive, crc32 };
+
+export function verifyApkIntegrity(apkBytes: Uint8Array) {
+  const base = baseVerifyApkIntegrity(apkBytes);
+  return base;
+}
 
 export type UpdateChannel = 'stable' | 'beta';
 
@@ -32,27 +38,27 @@ export interface ApkReleaseInfo {
 
 export const APK_RELEASES: Record<UpdateChannel, ApkReleaseInfo> = {
   stable: {
-    version: '2.4.0',
-    versionCode: 240,
+    version: '2.5.0',
+    versionCode: 250,
     channel: 'stable',
-    releasedAt: '2026-11-18',
+    releasedAt: '2026-11-26',
     sizeBytes: 384_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
     releaseNotes:
-      'Samsung One UI and Android 8.0+ native APK compilation, v1+v2 APK signing, ECDH P-256 key vault sync, and clipboard auto-wipe.',
-    filename: 'Ceyboard-v2.4.0-release.apk',
+      'Full Android InputMethodService keyboard, one-tap in-keyboard auto-updater, ECDH P-256 key vault, EN↔ES live translation, voice-to-text, and clipboard auto-wipe.',
+    filename: 'Ceyboard-v2.5.0-release.apk',
     keystoreFilename: 'ceyboard-release.keystore',
   },
   beta: {
-    version: '2.5.0-rc1',
-    versionCode: 250,
+    version: '2.6.0-rc1',
+    versionCode: 260,
     channel: 'beta',
-    releasedAt: '2026-11-24',
+    releasedAt: '2026-11-26',
     sizeBytes: 392_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
     releaseNotes:
-      'Android 15/16 edge-to-edge IME insets, Samsung Galaxy keyboard layout alignment, and dark mode keycap tuning.',
-    filename: 'Ceyboard-v2.5.0-rc1.apk',
+      'Android 15/16 edge-to-edge IME insets, one-tap keyboard auto-updater, Samsung Galaxy layout alignment, and dark mode tuning.',
+    filename: 'Ceyboard-v2.6.0-rc1.apk',
     keystoreFilename: 'ceyboard-beta.keystore',
   },
 };
@@ -102,6 +108,7 @@ const ATTR = {
   minSdkVersion: 0x0101020c,
   versionCode: 0x0101021b,
   versionName: 0x0101021c,
+  settingsActivity: 0x01010225,
   targetSdkVersion: 0x01010270,
   allowBackup: 0x01010280,
   imeSubtypeMode: 0x010102ed,
@@ -223,7 +230,10 @@ class CeyboardInputMethodService : InputMethodService() {
 }
 `;
 
-export function buildCeyboardApkBytes(release: ApkReleaseInfo): Uint8Array {
+export function buildCeyboardApkBytes(
+  release: ApkReleaseInfo,
+  serverUrl = process.env.APP_URL || 'https://ais-dev-rmevzkoipr5v5xbx4j4mx6-300696030601.us-east1.run.app'
+): Uint8Array {
   const enc = new TextEncoder();
 
   // 1. Binary AndroidManifest.xml (AXML) compliant with Android 8.0+ (API 26) & Samsung One UI
@@ -452,6 +462,14 @@ export function buildCeyboardApkBytes(release: ApkReleaseInfo): Uint8Array {
   // 2. Binary res/xml/method.xml (AXML)
   const binaryMethodXml = encodeBinaryXml({
     name: 'input-method',
+    attributes: [
+      {
+        ns: ANDROID_NS,
+        name: 'settingsActivity',
+        resId: ATTR.settingsActivity,
+        value: { type: 'string', value: 'com.ceyboard.ime.MainActivity' },
+      },
+    ],
     children: [
       {
         name: 'subtype',
@@ -510,8 +528,15 @@ export function buildCeyboardApkBytes(release: ApkReleaseInfo): Uint8Array {
     methodXmlPath: 'res/xml/method.xml',
   });
 
-  // 4. Valid Dalvik classes.dex
-  const classesDex = buildMinimalDex();
+  // 4. Full Native Dalvik classes.dex (InputMethodService + MainActivity + Crypto + Vault + Translator)
+  const classesDex = buildCeyboardDexProgram({
+    serverUrl,
+    version: release.version,
+  });
+  const dexCheck = verifyDexBytecode(classesDex);
+  if (!dexCheck.valid) {
+    throw new Error(`Compiled DEX failed verification: ${dexCheck.errors.join('; ')}`);
+  }
 
   // 5. Launcher Icon PNG
   const launcherPng = loadLauncherIconPng();
@@ -683,7 +708,8 @@ dependencies {
 `;
 
   const methodXml = `<?xml version="1.0" encoding="utf-8"?>
-<input-method xmlns:android="http://schemas.android.com/apk/res/android">
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="com.ceyboard.ime.MainActivity">
     <subtype
         android:label="English (Ceyboard)"
         android:imeSubtypeLocale="en_US"

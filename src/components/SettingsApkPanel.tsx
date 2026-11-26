@@ -296,11 +296,11 @@ export function SettingsApkPanel({
 
           <button
             type="button"
-            onClick={() => void onCheckForUpdates('2.3.1')}
+            onClick={() => void onCheckForUpdates('2.4.0')}
             disabled={updateCheck.checking || isBusy}
             className="px-3 py-2.5 rounded-xl text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Simulate Older v2.3.1
+            Simulate Older v2.4.0
           </button>
         </div>
 

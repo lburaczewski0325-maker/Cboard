@@ -29,6 +29,8 @@ import {
   buildAndroidProjectZipBytes,
   verifyApkIntegrity,
 } from './apkBuilder';
+import { verifyDexBytecode } from './dexVerifier';
+import { buildDefaultSavedKeysLines } from './ceyboardDexProgram';
 import { adler32 } from './androidBinary';
 
 test('ECDH P-256 + AES-256-GCM encrypts and decrypts using only saved peer key', async () => {
@@ -81,10 +83,31 @@ test('Decryption fails cleanly when sender key is NOT in the vault', async () =>
   assert.equal(decrypted.ok, false);
 });
 
-test('Demo peer seeds decrypt properly with buildInitialDemoSavedKeys', async () => {
+test('Demo peer seeds decrypt properly and P-256 SPKI 26-byte header matches Web Crypto', async () => {
   const user = await generateIdentityKeyPair();
   const demoKeys = await buildInitialDemoSavedKeys();
   assert.equal(demoKeys.length, 2);
+
+  // Verify buildDefaultSavedKeysLines produces exact same CEY1: strings as Web Crypto
+  const dexLines = buildDefaultSavedKeysLines().split('\n');
+  assert.equal(dexLines.length, 2);
+  assert.equal(dexLines[0], `${demoKeys[0].label}\t${demoKeys[0].publicKey}`);
+  assert.equal(dexLines[1], `${demoKeys[1].label}\t${demoKeys[1].publicKey}`);
+
+  // Verify 26-byte ASN.1 P-256 SPKI prefix + raw 65-byte CEY1 key parses cleanly in Node crypto
+  const spkiHeader = Buffer.from([
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+  ]);
+  const raw65 = Buffer.from(demoKeys[0].publicKey.slice(5), 'base64url');
+  assert.equal(raw65.length, 65);
+  assert.equal(raw65[0], 0x04);
+  const parsedKey = crypto.createPublicKey({
+    key: Buffer.concat([spkiHeader, raw65]),
+    format: 'der',
+    type: 'spki',
+  });
+  assert.equal(parsedKey.asymmetricKeyType, 'ec');
 
   const elenaSeed = DEMO_PEER_SEEDS[0];
   const elenaPub = await publicKeyFromPrivateJwk(elenaSeed.privateKeyJwk);
@@ -155,15 +178,15 @@ test('Clipboard state requires copy first and auto-clears after decryption', asy
   assert.equal(wiped.lastClearReason, 'Auto-cleared after encryption');
 });
 
-test('APK compiler produces valid Android 8.0+ binary APK (AXML, ARSC, DEX, v1+v2 signed) and PKCS#12 keystore', () => {
-  assert.equal(compareSemver('2.4.0', '2.3.1') > 0, true);
-  assert.equal(compareSemver('2.5.0-rc1', '2.4.0') > 0, true);
+test('APK compiler compiles full native Android 8.0+ InputMethodService classes.dex, binary XML, v1+v2 signed APK, and PKCS#12 keystore', () => {
+  assert.equal(compareSemver('2.5.0', '2.4.0') > 0, true);
+  assert.equal(compareSemver('2.6.0-rc1', '2.5.0') > 0, true);
 
-  const updateCheck = checkApkUpdate('2.3.1', 'stable');
+  const updateCheck = checkApkUpdate('2.4.0', 'stable');
   assert.equal(updateCheck.hasUpdate, true);
-  assert.equal(updateCheck.latest.version, '2.4.0');
+  assert.equal(updateCheck.latest.version, '2.5.0');
 
-  const apkBytes = buildCeyboardApkBytes(APK_RELEASES.stable);
+  const apkBytes = buildCeyboardApkBytes(APK_RELEASES.stable, 'https://ceyboard.test');
   assert.equal(apkBytes[0], 0x50);
   assert.equal(apkBytes[1], 0x4b);
   assert.equal(apkBytes[2], 0x03);
@@ -177,7 +200,7 @@ test('APK compiler produces valid Android 8.0+ binary APK (AXML, ARSC, DEX, v1+v
   assert.equal(integrity.hasV1Signature, true);
   assert.equal(integrity.hasV2SignatureValid, true);
 
-  // Verify with real unzip, DEX checksum/SHA-1, OpenSSL CMS, and OpenSSL PKCS#12
+  // Verify with real unzip, strict Dalvik DEX bytecode disassembler, OpenSSL CMS, and OpenSSL PKCS#12
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ceyboard-apk-test-'));
   try {
     const apkPath = path.join(tmpDir, 'ceyboard.apk');
@@ -188,12 +211,17 @@ test('APK compiler produces valid Android 8.0+ binary APK (AXML, ARSC, DEX, v1+v
 
     execFileSync('unzip', ['-q', apkPath, '-d', extractDir], { stdio: 'pipe' });
 
-    // Verify classes.dex SHA-1 signature & Adler-32 checksum
+    // Verify classes.dex bytecode & tables strictly
     const dex = new Uint8Array(fs.readFileSync(path.join(extractDir, 'classes.dex')));
-    const expectedSha1 = crypto.createHash('sha1').update(dex.subarray(32)).digest();
-    assert.equal(Buffer.from(dex.subarray(12, 32)).equals(expectedSha1), true);
-    const dexDv = new DataView(dex.buffer, dex.byteOffset, dex.byteLength);
-    assert.equal(dexDv.getUint32(8, true), adler32(dex.subarray(12)));
+    assert.equal(dex.length > 10_000, true);
+    const dexReport = verifyDexBytecode(dex);
+    assert.deepEqual(dexReport.errors, []);
+    assert.equal(dexReport.valid, true);
+    assert.equal(dexReport.classNames.includes('Lcom/ceyboard/ime/CeyboardInputMethodService;'), true);
+    assert.equal(dexReport.classNames.includes('Lcom/ceyboard/ime/MainActivity;'), true);
+    assert.equal(dexReport.classNames.includes('Lcom/ceyboard/ime/CeyboardCrypto;'), true);
+    assert.equal(dexReport.classNames.includes('Lcom/ceyboard/ime/CeyboardVault;'), true);
+    assert.equal(dexReport.classNames.includes('Lcom/ceyboard/ime/CeyboardTranslator;'), true);
 
     // Verify JAR v1 CMS detached signature over META-INF/CERT.SF
     execFileSync(

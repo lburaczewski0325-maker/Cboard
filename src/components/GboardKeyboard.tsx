@@ -9,6 +9,7 @@ import {
   Lock,
   Mic,
   MicOff,
+  RefreshCw,
   SendHorizontal,
   Settings,
   Smile,
@@ -47,6 +48,8 @@ interface GboardKeyboardProps {
   darkMode: boolean;
   onOpenKeysTab: () => void;
   onOpenSettingsTab: () => void;
+  onOneTapAutoUpdate: () => Promise<void>;
+  isUpdatingApk?: boolean;
 }
 
 const NUMBER_ROW = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
@@ -110,6 +113,8 @@ export function GboardKeyboard({
   darkMode,
   onOpenKeysTab,
   onOpenSettingsTab,
+  onOneTapAutoUpdate,
+  isUpdatingApk = false,
 }: GboardKeyboardProps) {
   const [layout, setLayout] = useState<KeyboardLayoutMode>('qwerty');
   const [panel, setPanel] = useState<KeyboardPanelMode>('none');
@@ -478,6 +483,24 @@ export function GboardKeyboard({
             className="min-h-[36px] min-w-[32px] sm:min-w-[36px] rounded-full flex items-center justify-center text-slate-700 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            aria-label="One-tap auto-update keyboard to latest version"
+            title="One-tap Auto-Update to Latest APK"
+            disabled={isUpdatingApk}
+            onClick={() => {
+              playKeyClick();
+              void onOneTapAutoUpdate();
+            }}
+            className={`min-h-[36px] min-w-[32px] sm:min-w-[36px] rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60 ${
+              isUpdatingApk
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <RefreshCw className={`w-4 h-4 ${isUpdatingApk ? 'animate-spin' : ''}`} />
           </button>
 
           <button

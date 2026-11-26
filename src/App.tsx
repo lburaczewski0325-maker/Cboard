@@ -83,9 +83,9 @@ export default function App() {
 
   const [installedVersion, setInstalledVersion] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_VERSION_KEY) || '2.4.0';
+      return localStorage.getItem(STORAGE_VERSION_KEY) || '2.5.0';
     } catch {
-      return '2.4.0';
+      return '2.5.0';
     }
   });
 
@@ -486,7 +486,7 @@ export default function App() {
     async (channelOverride?: 'stable' | 'beta') => {
       const channel = channelOverride ?? preferences.updateChannel;
       const expectedFilename =
-        channel === 'beta' ? 'Ceyboard-v2.5.0-rc1.apk' : 'Ceyboard-v2.4.0-release.apk';
+        channel === 'beta' ? 'Ceyboard-v2.6.0-rc1.apk' : 'Ceyboard-v2.5.0-release.apk';
       const expectedKeystore =
         channel === 'beta' ? 'ceyboard-beta.keystore' : 'ceyboard-release.keystore';
 
@@ -609,7 +609,7 @@ export default function App() {
   const handleDownloadProjectZip = useCallback(
     async (channelOverride?: 'stable' | 'beta') => {
       const channel = channelOverride ?? preferences.updateChannel;
-      const version = channel === 'beta' ? '2.5.0-rc1' : '2.4.0';
+      const version = channel === 'beta' ? '2.6.0-rc1' : '2.5.0';
       const filename = `Ceyboard-Android-IME-v${version}.zip`;
 
       setDownloadProgress({
@@ -720,6 +720,41 @@ export default function App() {
     void handleDownloadApk(preferences.updateChannel);
   };
 
+  const handleOneTapKeyboardAutoUpdate = async () => {
+    setKeyboardNotice({
+      type: 'info',
+      text: 'Checking latest Ceyboard Android release & compiling update…',
+    });
+    try {
+      const res = await fetch(
+        `/api/apk/check-update?currentVersion=${encodeURIComponent(installedVersion)}&channel=${preferences.updateChannel}`
+      );
+      const data = (await res.json()) as {
+        hasUpdate: boolean;
+        latest: { version: string; releaseNotes: string; sha256: string };
+      };
+      setUpdateCheck({
+        checking: false,
+        hasUpdate: data.hasUpdate,
+        latestVersion: data.latest.version,
+        releaseNotes: data.latest.releaseNotes,
+        sha256: data.latest.sha256,
+        checkedAt: formatNowTime(),
+        error: null,
+      });
+      await handleDownloadApk(preferences.updateChannel);
+      setKeyboardNotice({
+        type: 'success',
+        text: `Latest Ceyboard v${data.latest.version} APK & keystore downloading now.`,
+      });
+    } catch {
+      setKeyboardNotice({
+        type: 'error',
+        text: 'Auto-update check failed. Verify network connection.',
+      });
+    }
+  };
+
   return (
     <div id="top" className="min-h-screen bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 transition-colors">
       <TopBar
@@ -815,6 +850,12 @@ export default function App() {
                   darkMode={preferences.darkMode}
                   onOpenKeysTab={openKeysTab}
                   onOpenSettingsTab={openSettingsTab}
+                  onOneTapAutoUpdate={handleOneTapKeyboardAutoUpdate}
+                  isUpdatingApk={
+                    downloadProgress.status === 'compiling' ||
+                    downloadProgress.status === 'downloading' ||
+                    downloadProgress.status === 'verifying'
+                  }
                 />
               }
             />

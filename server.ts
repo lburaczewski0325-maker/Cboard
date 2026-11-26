@@ -35,8 +35,18 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function resolveServerUrl(req: express.Request): string {
+  const envUrl = process.env.APP_URL;
+  if (envUrl && !envUrl.includes('MY_APP_URL')) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'https';
+  const host = req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}`.replace(/\/+$/, '');
+}
+
 const compiledApkCache = new Map<
-  UpdateChannel,
+  string,
   {
     release: (typeof APK_RELEASES)['stable'];
     bytes: Uint8Array;
@@ -48,13 +58,14 @@ const compiledApkCache = new Map<
   }
 >();
 
-async function getApkPackageInfo(channel: UpdateChannel) {
-  const existing = compiledApkCache.get(channel);
+async function getApkPackageInfo(channel: UpdateChannel, serverUrl: string) {
+  const cacheKey = `${channel}:${serverUrl}`;
+  const existing = compiledApkCache.get(cacheKey);
   if (existing) return existing;
 
   const { verifyApkIntegrity } = await import('./src/utils/apkBuilder.ts');
   const release = APK_RELEASES[channel] ?? APK_RELEASES.stable;
-  const bytes = buildCeyboardApkBytes(release);
+  const bytes = buildCeyboardApkBytes(release, serverUrl);
   const keystoreBytes = buildKeystoreBytes(release);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   const integrity = verifyApkIntegrity(bytes);
@@ -69,7 +80,7 @@ async function getApkPackageInfo(channel: UpdateChannel) {
     buildId,
     integrity,
   };
-  compiledApkCache.set(channel, info);
+  compiledApkCache.set(cacheKey, info);
   return info;
 }
 
@@ -249,9 +260,10 @@ async function startServer() {
   });
 
   // APK Release Manifest
-  app.get('/api/apk/manifest', async (_req, res) => {
-    const stableInfo = await getApkPackageInfo('stable');
-    const betaInfo = await getApkPackageInfo('beta');
+  app.get('/api/apk/manifest', async (req, res) => {
+    const serverUrl = resolveServerUrl(req);
+    const stableInfo = await getApkPackageInfo('stable', serverUrl);
+    const betaInfo = await getApkPackageInfo('beta', serverUrl);
     res.json({
       stable: {
         ...stableInfo.release,
@@ -271,7 +283,8 @@ async function startServer() {
   // Compile & verify native Android 8.0+ APK + release keystore
   app.post('/api/apk/compile', async (req, res) => {
     const channel: UpdateChannel = req.body?.channel === 'beta' ? 'beta' : 'stable';
-    const info = await getApkPackageInfo(channel);
+    const serverUrl = resolveServerUrl(req);
+    const info = await getApkPackageInfo(channel, serverUrl);
 
     if (
       !info.integrity.validZip ||
@@ -305,7 +318,7 @@ async function startServer() {
     const currentVersion = String(req.query.currentVersion || '2.4.0');
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
     const check = checkApkUpdate(currentVersion, channel);
-    const info = await getApkPackageInfo(channel);
+    const info = await getApkPackageInfo(channel, resolveServerUrl(req));
 
     res.json({
       hasUpdate: check.hasUpdate,
@@ -322,7 +335,7 @@ async function startServer() {
   // Direct HTTP APK binary download (Android DownloadManager & Samsung Package Installer compatible)
   app.get('/api/apk/download', async (req, res) => {
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
-    const { release, bytes, sha256 } = await getApkPackageInfo(channel);
+    const { release, bytes, sha256 } = await getApkPackageInfo(channel, resolveServerUrl(req));
 
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', `attachment; filename="${release.filename}"`);
@@ -337,7 +350,7 @@ async function startServer() {
   // Secondary download: real PKCS#12 release keystore file (.keystore)
   app.get('/api/apk/download-keystore', async (req, res) => {
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
-    const { release, keystoreBytes } = await getApkPackageInfo(channel);
+    const { release, keystoreBytes } = await getApkPackageInfo(channel, resolveServerUrl(req));
 
     res.setHeader('Content-Type', 'application/x-pkcs12');
     res.setHeader('Content-Disposition', `attachment; filename="${release.keystoreFilename}"`);
