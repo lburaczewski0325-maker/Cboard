@@ -1,0 +1,6 @@
+{
+  "name": "Ceyboard",
+  "description": "End-to-end encrypted Gboard-style keyboard with key vault, real-time English-Spanish translation, voice dictation, dark mode, and Android APK installer.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
