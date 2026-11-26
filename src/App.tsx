@@ -464,101 +464,131 @@ export default function App() {
     });
   };
 
+  const triggerDirectHttpDownload = (url: string, filename: string, useIframe = false) => {
+    if (useIframe) {
+      const iframe = document.createElement('iframe');
+      iframe.style.display = 'none';
+      iframe.src = url;
+      document.body.appendChild(iframe);
+      setTimeout(() => iframe.remove(), 12000);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   const handleDownloadApk = useCallback(
     async (channelOverride?: 'stable' | 'beta') => {
       const channel = channelOverride ?? preferences.updateChannel;
       const expectedFilename =
         channel === 'beta' ? 'Ceyboard-v2.5.0-rc1.apk' : 'Ceyboard-v2.4.0-release.apk';
+      const expectedKeystore =
+        channel === 'beta' ? 'ceyboard-beta.keystore' : 'ceyboard-release.keystore';
 
       setDownloadProgress({
-        status: 'downloading',
-        percent: 0,
+        status: 'compiling',
+        percent: 18,
         loadedBytes: 0,
         totalBytes: 0,
         filename: expectedFilename,
+        keystoreFilename: expectedKeystore,
         sha256: '',
+        stageLabel: 'Compiling AXML AndroidManifest.xml & resources.arsc…',
       });
 
       try {
-        const res = await fetch(`/api/apk/download?channel=${channel}`);
-        if (!res.ok || !res.body) {
-          throw new Error(`Server returned ${res.status}`);
+        const compileTimer = setTimeout(() => {
+          setDownloadProgress((prev) =>
+            prev.status === 'compiling'
+              ? {
+                  ...prev,
+                  percent: 48,
+                  stageLabel: 'Compiling classes.dex & signing v1 + v2 APK with keystore…',
+                }
+              : prev
+          );
+        }, 160);
+
+        const res = await fetch('/api/apk/compile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel }),
+        });
+        clearTimeout(compileTimer);
+
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || `Server returned ${res.status}`);
         }
 
-        const totalBytes = Number(res.headers.get('Content-Length') || 0);
-        const sha256 = res.headers.get('X-APK-SHA256') || '';
-        const version = res.headers.get('X-APK-Version') || (channel === 'beta' ? '2.5.0-rc1' : '2.4.0');
-
-        const reader = res.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let loaded = 0;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            loaded += value.length;
-            const percent = totalBytes > 0 ? Math.min(99, Math.round((loaded / totalBytes) * 100)) : 50;
-            setDownloadProgress({
-              status: 'downloading',
-              percent,
-              loadedBytes: loaded,
-              totalBytes: totalBytes || loaded,
-              filename: expectedFilename,
-              sha256,
-            });
-          }
-        }
+        const compiled = (await res.json()) as {
+          version: string;
+          filename: string;
+          keystoreFilename: string;
+          actualBytes: number;
+          keystoreBytes: number;
+          sha256: string;
+          downloadUrl: string;
+          keystoreDownloadUrl: string;
+        };
 
         setDownloadProgress({
           status: 'verifying',
-          percent: 100,
-          loadedBytes: loaded,
-          totalBytes: totalBytes || loaded,
-          filename: expectedFilename,
-          sha256,
+          percent: 78,
+          loadedBytes: compiled.actualBytes,
+          totalBytes: compiled.actualBytes,
+          filename: compiled.filename,
+          keystoreFilename: compiled.keystoreFilename,
+          sha256: compiled.sha256,
+          stageLabel: 'Verifying APK v1/v2 signature & starting device download…',
+          downloadUrl: compiled.downloadUrl,
+          keystoreUrl: compiled.keystoreDownloadUrl,
         });
 
-        const blob = new Blob(chunks as BlobPart[], {
-          type: 'application/vnd.android.package-archive',
+        await new Promise((r) => setTimeout(r, 140));
+
+        setDownloadProgress({
+          status: 'downloading',
+          percent: 92,
+          loadedBytes: compiled.actualBytes,
+          totalBytes: compiled.actualBytes,
+          filename: compiled.filename,
+          keystoreFilename: compiled.keystoreFilename,
+          sha256: compiled.sha256,
+          stageLabel: 'Downloading signed APK & secondary keystore to storage…',
+          downloadUrl: compiled.downloadUrl,
+          keystoreUrl: compiled.keystoreDownloadUrl,
         });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = expectedFilename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
 
-        // Automatically trigger secondary keystore file download signed alongside APK build
-        try {
-          const ksRes = await fetch(`/api/apk/download-keystore?channel=${channel}`);
-          if (ksRes.ok) {
-            const ksBlob = await ksRes.blob();
-            const ksUrl = URL.createObjectURL(ksBlob);
-            const ksA = document.createElement('a');
-            ksA.href = ksUrl;
-            ksA.download = channel === 'beta' ? 'ceyboard-beta.keystore' : 'ceyboard-release.keystore';
-            document.body.appendChild(ksA);
-            ksA.click();
-            ksA.remove();
-            setTimeout(() => URL.revokeObjectURL(ksUrl), 4000);
-          }
-        } catch {
-          // Secondary keystore download optional fallback
-        }
+        // Trigger primary direct HTTP APK download (Android DownloadManager compatible)
+        triggerDirectHttpDownload(compiled.downloadUrl, compiled.filename, false);
 
-        setInstalledVersion(version);
+        // Automatically start secondary PKCS#12 keystore download alongside the APK build
+        setTimeout(() => {
+          triggerDirectHttpDownload(
+            compiled.keystoreDownloadUrl,
+            compiled.keystoreFilename,
+            true
+          );
+        }, 450);
+
+        setInstalledVersion(compiled.version);
         setUpdateCheck((prev) => ({ ...prev, hasUpdate: false }));
         setDownloadProgress({
           status: 'complete',
           percent: 100,
-          loadedBytes: loaded,
-          totalBytes: totalBytes || loaded,
-          filename: expectedFilename,
-          sha256,
+          loadedBytes: compiled.actualBytes,
+          totalBytes: compiled.actualBytes,
+          filename: compiled.filename,
+          keystoreFilename: compiled.keystoreFilename,
+          sha256: compiled.sha256,
+          downloadUrl: compiled.downloadUrl,
+          keystoreUrl: compiled.keystoreDownloadUrl,
         });
       } catch (err) {
         setDownloadProgress({
@@ -567,8 +597,9 @@ export default function App() {
           loadedBytes: 0,
           totalBytes: 0,
           filename: expectedFilename,
+          keystoreFilename: expectedKeystore,
           sha256: '',
-          error: err instanceof Error ? err.message : 'APK download failed.',
+          error: err instanceof Error ? err.message : 'APK compilation/download failed.',
         });
       }
     },
@@ -700,7 +731,9 @@ export default function App() {
         onFocusKeyboard={focusKeyboard}
         onTriggerApkDownload={triggerTopBarApkDownload}
         isDownloadingApk={
-          downloadProgress.status === 'downloading' || downloadProgress.status === 'verifying'
+          downloadProgress.status === 'compiling' ||
+          downloadProgress.status === 'downloading' ||
+          downloadProgress.status === 'verifying'
         }
       />
 

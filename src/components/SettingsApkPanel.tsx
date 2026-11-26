@@ -55,7 +55,9 @@ export function SettingsApkPanel({
   onCheckForUpdates,
 }: SettingsApkPanelProps) {
   const isBusy =
-    downloadProgress.status === 'downloading' || downloadProgress.status === 'verifying';
+    downloadProgress.status === 'compiling' ||
+    downloadProgress.status === 'downloading' ||
+    downloadProgress.status === 'verifying';
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [qrSvg, setQrSvg] = useState<string>('');
@@ -232,7 +234,7 @@ export function SettingsApkPanel({
                 Android APK &amp; Auto-Update
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                Installed version v{installedVersion} · Android 10–16 (API 29–36) · Package com.ceyboard.ime
+                Installed version v{installedVersion} · Android 8.0–16 (API 26–36) · Samsung &amp; Standard · com.ceyboard.ime
               </p>
             </div>
           </div>
@@ -316,15 +318,19 @@ export function SettingsApkPanel({
               <span className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
                 {downloadProgress.status === 'complete'
                   ? `Ready to install: ${downloadProgress.filename}`
+                  : downloadProgress.stageLabel
+                  ? downloadProgress.stageLabel
                   : downloadProgress.status === 'verifying'
-                  ? 'Verifying SHA-256 package signature…'
+                  ? 'Verifying APK v1/v2 signature…'
                   : downloadProgress.status === 'error'
-                  ? 'Download failed'
+                  ? 'Compile or download failed'
                   : `Downloading ${downloadProgress.filename}…`}
               </span>
               <span className="font-mono tabular-nums text-slate-600 dark:text-zinc-400 shrink-0">
-                {downloadProgress.percent}% · {formatBytes(downloadProgress.loadedBytes)} /{' '}
-                {formatBytes(downloadProgress.totalBytes)}
+                {downloadProgress.percent}%
+                {downloadProgress.totalBytes > 0
+                  ? ` · ${formatBytes(downloadProgress.loadedBytes)} / ${formatBytes(downloadProgress.totalBytes)}`
+                  : ''}
               </span>
             </div>
 
@@ -349,16 +355,47 @@ export function SettingsApkPanel({
             </div>
 
             {downloadProgress.status === 'complete' && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-400 pt-0.5">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Package saved to Downloads
-                </span>
-                {downloadProgress.sha256 && (
-                  <span className="font-mono text-slate-500 dark:text-zinc-500 truncate max-w-[180px]">
-                    SHA256 {downloadProgress.sha256.slice(0, 12)}…
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    APK &amp; release keystore downloaded to device storage
                   </span>
+                  {downloadProgress.sha256 && (
+                    <span className="font-mono text-slate-500 dark:text-zinc-500 truncate max-w-[180px]">
+                      SHA256 {downloadProgress.sha256.slice(0, 12)}…
+                    </span>
+                  )}
+                </div>
+
+                {(downloadProgress.downloadUrl || downloadProgress.keystoreUrl) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {downloadProgress.downloadUrl && (
+                      <a
+                        href={downloadProgress.downloadUrl}
+                        download={downloadProgress.filename}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-zinc-950 text-[11px] font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Save {downloadProgress.filename}</span>
+                      </a>
+                    )}
+                    {downloadProgress.keystoreUrl && (
+                      <a
+                        href={downloadProgress.keystoreUrl}
+                        download={downloadProgress.keystoreFilename || 'ceyboard-release.keystore'}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Save {downloadProgress.keystoreFilename || 'ceyboard-release.keystore'}</span>
+                      </a>
+                    )}
+                  </div>
                 )}
+
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Android 8.0+ &amp; Samsung Galaxy: open <strong>My Files → Downloads</strong>, tap the <strong>.apk</strong>, and allow <strong>Install unknown apps</strong> for your browser if prompted.
+                </p>
               </div>
             )}
 

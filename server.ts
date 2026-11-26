@@ -35,17 +35,77 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function getApkPackageInfo(channel: UpdateChannel) {
+const compiledApkCache = new Map<
+  UpdateChannel,
+  {
+    release: (typeof APK_RELEASES)['stable'];
+    bytes: Uint8Array;
+    keystoreBytes: Uint8Array;
+    sha256: string;
+    actualBytes: number;
+    buildId: string;
+    integrity: ReturnType<typeof import('./src/utils/apkBuilder.ts').verifyApkIntegrity>;
+  }
+>();
+
+async function getApkPackageInfo(channel: UpdateChannel) {
+  const existing = compiledApkCache.get(channel);
+  if (existing) return existing;
+
+  const { verifyApkIntegrity } = await import('./src/utils/apkBuilder.ts');
   const release = APK_RELEASES[channel] ?? APK_RELEASES.stable;
   const bytes = buildCeyboardApkBytes(release);
+  const keystoreBytes = buildKeystoreBytes(release);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-  return {
+  const integrity = verifyApkIntegrity(bytes);
+  const buildId = `${channel}-${sha256.slice(0, 12)}`;
+
+  const info = {
     release,
     bytes,
+    keystoreBytes,
     sha256,
     actualBytes: bytes.length,
+    buildId,
+    integrity,
+  };
+  compiledApkCache.set(channel, info);
+  return info;
+}
+
+const NO_WS_VITE_CLIENT = `
+export function updateStyle(id, content) {
+  if (typeof document === 'undefined') return;
+  let style = document.querySelector('style[data-vite-dev-id="' + id + '"]');
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  if (typeof document === 'undefined') return;
+  const style = document.querySelector('style[data-vite-dev-id="' + id + '"]');
+  if (style) style.remove();
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
   };
 }
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`;
 
 async function startServer() {
   const app = express();
@@ -189,31 +249,63 @@ async function startServer() {
   });
 
   // APK Release Manifest
-  app.get('/api/apk/manifest', (_req, res) => {
-    const stableInfo = getApkPackageInfo('stable');
-    const betaInfo = getApkPackageInfo('beta');
+  app.get('/api/apk/manifest', async (_req, res) => {
+    const stableInfo = await getApkPackageInfo('stable');
+    const betaInfo = await getApkPackageInfo('beta');
     res.json({
       stable: {
         ...stableInfo.release,
         actualBytes: stableInfo.actualBytes,
         sha256: stableInfo.sha256,
-        downloadUrl: `/api/apk/download?channel=stable`,
+        downloadUrl: `/api/apk/download?channel=stable&buildId=${stableInfo.buildId}`,
       },
       beta: {
         ...betaInfo.release,
         actualBytes: betaInfo.actualBytes,
         sha256: betaInfo.sha256,
-        downloadUrl: `/api/apk/download?channel=beta`,
+        downloadUrl: `/api/apk/download?channel=beta&buildId=${betaInfo.buildId}`,
       },
     });
   });
 
+  // Compile & verify native Android 8.0+ APK + release keystore
+  app.post('/api/apk/compile', async (req, res) => {
+    const channel: UpdateChannel = req.body?.channel === 'beta' ? 'beta' : 'stable';
+    const info = await getApkPackageInfo(channel);
+
+    if (
+      !info.integrity.validZip ||
+      !info.integrity.hasBinaryManifest ||
+      !info.integrity.hasResourcesArscAligned ||
+      !info.integrity.hasValidDex ||
+      !info.integrity.hasV1Signature ||
+      !info.integrity.hasV2SignatureValid
+    ) {
+      res.status(500).json({ error: 'Compiled APK failed integrity verification.' });
+      return;
+    }
+
+    res.json({
+      buildId: info.buildId,
+      channel,
+      version: info.release.version,
+      filename: info.release.filename,
+      keystoreFilename: info.release.keystoreFilename,
+      actualBytes: info.actualBytes,
+      keystoreBytes: info.keystoreBytes.length,
+      sha256: info.sha256,
+      integrity: info.integrity,
+      downloadUrl: `/api/apk/download?channel=${channel}&buildId=${encodeURIComponent(info.buildId)}`,
+      keystoreDownloadUrl: `/api/apk/download-keystore?channel=${channel}&buildId=${encodeURIComponent(info.buildId)}`,
+    });
+  });
+
   // Auto-update version check
-  app.get('/api/apk/check-update', (req, res) => {
+  app.get('/api/apk/check-update', async (req, res) => {
     const currentVersion = String(req.query.currentVersion || '2.4.0');
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
     const check = checkApkUpdate(currentVersion, channel);
-    const info = getApkPackageInfo(channel);
+    const info = await getApkPackageInfo(channel);
 
     res.json({
       hasUpdate: check.hasUpdate,
@@ -222,41 +314,37 @@ async function startServer() {
         ...info.release,
         actualBytes: info.actualBytes,
         sha256: info.sha256,
-        downloadUrl: `/api/apk/download?channel=${channel}`,
+        downloadUrl: `/api/apk/download?channel=${channel}&buildId=${encodeURIComponent(info.buildId)}`,
       },
     });
   });
 
-  // Stream compiled native APK binary (Android 8.0+) with Content-Length so client progress bar tracks exact bytes
+  // Direct HTTP APK binary download (Android DownloadManager & Samsung Package Installer compatible)
   app.get('/api/apk/download', async (req, res) => {
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
-    const { release, bytes, sha256 } = getApkPackageInfo(channel);
+    const { release, bytes, sha256 } = await getApkPackageInfo(channel);
 
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', `attachment; filename="${release.filename}"`);
     res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-APK-SHA256', sha256);
     res.setHeader('X-APK-Version', release.version);
-
-    const chunkSize = 24 * 1024;
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-      const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
-      res.write(Buffer.from(slice));
-      await new Promise((resolve) => setTimeout(resolve, 18));
-    }
-    res.end();
+    res.end(Buffer.from(bytes));
   });
 
-  // Secondary download: generated release keystore file (.keystore)
-  app.get('/api/apk/download-keystore', (req, res) => {
+  // Secondary download: real PKCS#12 release keystore file (.keystore)
+  app.get('/api/apk/download-keystore', async (req, res) => {
     const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
-    const release = APK_RELEASES[channel] ?? APK_RELEASES.stable;
-    const ksBytes = buildKeystoreBytes(release);
+    const { release, keystoreBytes } = await getApkPackageInfo(channel);
 
-    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Type', 'application/x-pkcs12');
     res.setHeader('Content-Disposition', `attachment; filename="${release.keystoreFilename}"`);
-    res.setHeader('Content-Length', String(ksBytes.length));
-    res.end(Buffer.from(ksBytes));
+    res.setHeader('Content-Length', String(keystoreBytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(Buffer.from(keystoreBytes));
   });
 
   // Download complete Android Gradle Studio IME project ZIP
@@ -269,13 +357,22 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.end(Buffer.from(bytes));
   });
 
   if (!isProduction) {
+    // Serve a WebSocket-free Vite client shim so Cloud Run / iFrame previews never throw
+    // "[vite] Error: WebSocket closed without opened." when HMR is disabled.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(NO_WS_VITE_CLIENT);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

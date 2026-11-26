@@ -26,11 +26,16 @@ export interface KeyboardPreferences {
 }
 
 export interface ApkDownloadProgress {
-  status: 'idle' | 'downloading' | 'verifying' | 'complete' | 'error';
+  status: 'idle' | 'compiling' | 'downloading' | 'verifying' | 'complete' | 'error';
   percent: number;
   loadedBytes: number;
   totalBytes: number;
   filename: string;
   sha256: string;
+  stageLabel?: string;
+  downloadUrl?: string;
+  keystoreUrl?: string;
+  keystoreFilename?: string;
   error?: string;
 }
+

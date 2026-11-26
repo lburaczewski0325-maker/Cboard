@@ -1,3 +1,21 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  buildMinimalDex,
+  buildZipArchive,
+  crc32,
+  encodeBinaryXml,
+  encodeResourcesArsc,
+} from './androidBinary.ts';
+import {
+  buildSignedApk,
+  getOrCreateSigningMaterial,
+  verifyApkIntegrity,
+} from './apkSigner.ts';
+
+export { buildZipArchive, crc32, verifyApkIntegrity };
+
 export type UpdateChannel = 'stable' | 'beta';
 
 export interface ApkReleaseInfo {
@@ -18,9 +36,10 @@ export const APK_RELEASES: Record<UpdateChannel, ApkReleaseInfo> = {
     versionCode: 240,
     channel: 'stable',
     releasedAt: '2026-11-18',
-    sizeBytes: 3_842_048,
+    sizeBytes: 384_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
-    releaseNotes: 'Samsung One UI and Android 8.0+ native APK compilation, ECDH P-256 key vault sync, and clipboard auto-wipe.',
+    releaseNotes:
+      'Samsung One UI and Android 8.0+ native APK compilation, v1+v2 APK signing, ECDH P-256 key vault sync, and clipboard auto-wipe.',
     filename: 'Ceyboard-v2.4.0-release.apk',
     keystoreFilename: 'ceyboard-release.keystore',
   },
@@ -29,9 +48,10 @@ export const APK_RELEASES: Record<UpdateChannel, ApkReleaseInfo> = {
     versionCode: 250,
     channel: 'beta',
     releasedAt: '2026-11-24',
-    sizeBytes: 4_014_080,
+    sizeBytes: 392_000,
     minAndroid: 'Android 8.0+ (API 26–36)',
-    releaseNotes: 'Android 15/16 edge-to-edge IME insets, Samsung Galaxy keyboard layout alignment, and dark mode keycap tuning.',
+    releaseNotes:
+      'Android 15/16 edge-to-edge IME insets, Samsung Galaxy keyboard layout alignment, and dark mode keycap tuning.',
     filename: 'Ceyboard-v2.5.0-rc1.apk',
     keystoreFilename: 'ceyboard-beta.keystore',
   },
@@ -63,125 +83,117 @@ export function checkApkUpdate(currentVersion: string, channel: UpdateChannel) {
   };
 }
 
-// CRC-32 table for valid ZIP/APK packaging
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+const ANDROID_NS = 'http://schemas.android.com/apk/res/android';
+
+// Resource IDs matching encodeResourcesArsc() in androidBinary.ts (package 0x7f)
+const RES_ID_STRING_APP_NAME = 0x7f010000;
+const RES_ID_MIPMAP_LAUNCHER = 0x7f020000;
+const RES_ID_XML_METHOD = 0x7f030000;
+
+// Official AOSP android.R.attr resource IDs
+const ATTR = {
+  label: 0x01010001,
+  icon: 0x01010002,
+  name: 0x01010003,
+  permission: 0x01010006,
+  hasCode: 0x0101000c,
+  exported: 0x01010010,
+  resource: 0x01010025,
+  minSdkVersion: 0x0101020c,
+  versionCode: 0x0101021b,
+  versionName: 0x0101021c,
+  targetSdkVersion: 0x01010270,
+  allowBackup: 0x01010280,
+  imeSubtypeMode: 0x010102ed,
+  imeSubtypeLocale: 0x010102ee,
+  supportsRtl: 0x010103af,
+  extractNativeLibs: 0x010104ea,
+} as const;
+
+function buildFallbackLauncherPng(): Uint8Array {
+  // Minimal valid 48x48 RGBA PNG icon (#0B57D0 blue rounded square)
+  const width = 48;
+  const height = 48;
+  const raw = new Uint8Array(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * 4);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = rowStart + 1 + x * 4;
+      raw[px] = 0x0b;
+      raw[px + 1] = 0x57;
+      raw[px + 2] = 0xd0;
+      raw[px + 3] = 0xff;
     }
-    table[i] = c >>> 0;
   }
-  return table;
-})();
+  const ihdr = new Uint8Array(13);
+  const idv = new DataView(ihdr.buffer);
+  idv.setUint32(0, width, false);
+  idv.setUint32(4, height, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const idat = new Uint8Array(zlib.deflateSync(raw));
 
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.length; i++) {
-    crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length, false);
+    const typeBytes = new TextEncoder().encode(type);
+    out.set(typeBytes, 4);
+    out.set(data, 8);
+    const crcInput = out.subarray(4, 8 + data.length);
+    dv.setUint32(8 + data.length, crc32(crcInput), false);
+    return out;
+  };
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const c1 = chunk('IHDR', ihdr);
+  const c2 = chunk('IDAT', idat);
+  const c3 = chunk('IEND', new Uint8Array(0));
+  const png = new Uint8Array(sig.length + c1.length + c2.length + c3.length);
+  let p = 0;
+  for (const part of [sig, c1, c2, c3]) {
+    png.set(part, p);
+    p += part.length;
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return png;
 }
 
-export interface ZipEntryInput {
-  name: string;
-  content: Uint8Array;
-}
-
-export function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
-  const encoder = new TextEncoder();
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const data = entry.content;
-    const crc = crc32(data);
-
-    // Local File Header (30 bytes + nameLen)
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true); // Local header signature
-    lv.setUint16(4, 20, true); // Version needed
-    lv.setUint16(6, 0x0800, true); // UTF-8 flag
-    lv.setUint16(8, 0, true); // Store (no compression)
-    lv.setUint16(10, 0, true); // Mod time
-    lv.setUint16(12, 0x5421, true); // Mod date
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, data.length, true);
-    lv.setUint32(22, data.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    localHeader.set(nameBytes, 30);
-
-    localParts.push(localHeader, data);
-
-    // Central Directory Header (46 bytes + nameLen)
-    const cdHeader = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(cdHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true); // Central dir signature
-    cv.setUint16(4, 20, true); // Version made by
-    cv.setUint16(6, 20, true); // Version needed
-    cv.setUint16(8, 0x0800, true); // UTF-8 flag
-    cv.setUint16(10, 0, true); // Store
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0x5421, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, data.length, true);
-    cv.setUint32(24, data.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
-    cv.setUint32(42, offset, true);
-    cdHeader.set(nameBytes, 46);
-
-    centralParts.push(cdHeader);
-    offset += localHeader.length + data.length;
+function loadLauncherIconPng(): Uint8Array {
+  try {
+    const pwaIcon = path.resolve(process.cwd(), 'public', 'pwa-192x192.png');
+    if (fs.existsSync(pwaIcon)) {
+      return new Uint8Array(fs.readFileSync(pwaIcon));
+    }
+  } catch {
+    // Fall back to generated PNG
   }
-
-  const centralSize = centralParts.reduce((acc, p) => acc + p.length, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const totalLen = offset + centralSize + eocd.length;
-  const result = new Uint8Array(totalLen);
-  let pos = 0;
-  for (const part of localParts) {
-    result.set(part, pos);
-    pos += part.length;
-  }
-  for (const part of centralParts) {
-    result.set(part, pos);
-    pos += part.length;
-  }
-  result.set(eocd, pos);
-  return result;
+  return buildFallbackLauncherPng();
 }
 
 const KOTLIN_IME_SOURCE = `package com.ceyboard.ime
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.inputmethod.InputMethodManager
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+    }
+}
 
 class CeyboardInputMethodService : InputMethodService() {
     fun clearClipboardImmediately() {
@@ -214,89 +226,295 @@ class CeyboardInputMethodService : InputMethodService() {
 export function buildCeyboardApkBytes(release: ApkReleaseInfo): Uint8Array {
   const enc = new TextEncoder();
 
-  // Fully compliant AndroidManifest.xml for Android 8.0+ (API 26) and Samsung One UI
-  const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ceyboard.ime"
-    android:versionCode="${release.versionCode}"
-    android:versionName="${release.version}">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.INTERNET" />
-    <application
-        android:label="Ceyboard"
-        android:hasCode="true"
-        android:extractNativeLibs="true"
-        android:supportsRtl="true">
-        <service
-            android:name=".CeyboardInputMethodService"
-            android:permission="android.permission.BIND_INPUT_METHOD"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.view.InputMethod" />
-            </intent-filter>
-            <meta-data
-                android:name="android.view.im"
-                android:resource="@xml/method" />
-        </service>
-    </application>
-</manifest>
-`;
+  // 1. Binary AndroidManifest.xml (AXML) compliant with Android 8.0+ (API 26) & Samsung One UI
+  const binaryManifest = encodeBinaryXml({
+    name: 'manifest',
+    attributes: [
+      {
+        ns: ANDROID_NS,
+        name: 'versionCode',
+        resId: ATTR.versionCode,
+        value: { type: 'int', value: release.versionCode },
+      },
+      {
+        ns: ANDROID_NS,
+        name: 'versionName',
+        resId: ATTR.versionName,
+        value: { type: 'string', value: release.version },
+      },
+      {
+        name: 'package',
+        value: { type: 'string', value: 'com.ceyboard.ime' },
+      },
+    ],
+    children: [
+      {
+        name: 'uses-sdk',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'minSdkVersion',
+            resId: ATTR.minSdkVersion,
+            value: { type: 'int', value: 26 },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'targetSdkVersion',
+            resId: ATTR.targetSdkVersion,
+            value: { type: 'int', value: 35 },
+          },
+        ],
+      },
+      {
+        name: 'uses-permission',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'name',
+            resId: ATTR.name,
+            value: { type: 'string', value: 'android.permission.RECORD_AUDIO' },
+          },
+        ],
+      },
+      {
+        name: 'uses-permission',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'name',
+            resId: ATTR.name,
+            value: { type: 'string', value: 'android.permission.INTERNET' },
+          },
+        ],
+      },
+      {
+        name: 'application',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'label',
+            resId: ATTR.label,
+            value: { type: 'ref', value: RES_ID_STRING_APP_NAME },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'icon',
+            resId: ATTR.icon,
+            value: { type: 'ref', value: RES_ID_MIPMAP_LAUNCHER },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'allowBackup',
+            resId: ATTR.allowBackup,
+            value: { type: 'bool', value: false },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'hasCode',
+            resId: ATTR.hasCode,
+            value: { type: 'bool', value: true },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'supportsRtl',
+            resId: ATTR.supportsRtl,
+            value: { type: 'bool', value: true },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'extractNativeLibs',
+            resId: ATTR.extractNativeLibs,
+            value: { type: 'bool', value: true },
+          },
+        ],
+        children: [
+          {
+            name: 'activity',
+            attributes: [
+              {
+                ns: ANDROID_NS,
+                name: 'name',
+                resId: ATTR.name,
+                value: { type: 'string', value: 'com.ceyboard.ime.MainActivity' },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'label',
+                resId: ATTR.label,
+                value: { type: 'ref', value: RES_ID_STRING_APP_NAME },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'exported',
+                resId: ATTR.exported,
+                value: { type: 'bool', value: true },
+              },
+            ],
+            children: [
+              {
+                name: 'intent-filter',
+                children: [
+                  {
+                    name: 'action',
+                    attributes: [
+                      {
+                        ns: ANDROID_NS,
+                        name: 'name',
+                        resId: ATTR.name,
+                        value: { type: 'string', value: 'android.intent.action.MAIN' },
+                      },
+                    ],
+                  },
+                  {
+                    name: 'category',
+                    attributes: [
+                      {
+                        ns: ANDROID_NS,
+                        name: 'name',
+                        resId: ATTR.name,
+                        value: { type: 'string', value: 'android.intent.category.LAUNCHER' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'service',
+            attributes: [
+              {
+                ns: ANDROID_NS,
+                name: 'name',
+                resId: ATTR.name,
+                value: { type: 'string', value: 'com.ceyboard.ime.CeyboardInputMethodService' },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'label',
+                resId: ATTR.label,
+                value: { type: 'ref', value: RES_ID_STRING_APP_NAME },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'permission',
+                resId: ATTR.permission,
+                value: { type: 'string', value: 'android.permission.BIND_INPUT_METHOD' },
+              },
+              {
+                ns: ANDROID_NS,
+                name: 'exported',
+                resId: ATTR.exported,
+                value: { type: 'bool', value: true },
+              },
+            ],
+            children: [
+              {
+                name: 'intent-filter',
+                children: [
+                  {
+                    name: 'action',
+                    attributes: [
+                      {
+                        ns: ANDROID_NS,
+                        name: 'name',
+                        resId: ATTR.name,
+                        value: { type: 'string', value: 'android.view.InputMethod' },
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                name: 'meta-data',
+                attributes: [
+                  {
+                    ns: ANDROID_NS,
+                    name: 'name',
+                    resId: ATTR.name,
+                    value: { type: 'string', value: 'android.view.im' },
+                  },
+                  {
+                    ns: ANDROID_NS,
+                    name: 'resource',
+                    resId: ATTR.resource,
+                    value: { type: 'ref', value: RES_ID_XML_METHOD },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
 
-  const methodXml = `<?xml version="1.0" encoding="utf-8"?>
-<input-method xmlns:android="http://schemas.android.com/apk/res/android">
-    <subtype
-        android:label="English (Ceyboard)"
-        android:imeSubtypeLocale="en_US"
-        android:imeSubtypeMode="keyboard" />
-    <subtype
-        android:label="Español (Ceyboard)"
-        android:imeSubtypeLocale="es_ES"
-        android:imeSubtypeMode="keyboard" />
-</input-method>
-`;
+  // 2. Binary res/xml/method.xml (AXML)
+  const binaryMethodXml = encodeBinaryXml({
+    name: 'input-method',
+    children: [
+      {
+        name: 'subtype',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'label',
+            resId: ATTR.label,
+            value: { type: 'ref', value: RES_ID_STRING_APP_NAME },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'imeSubtypeLocale',
+            resId: ATTR.imeSubtypeLocale,
+            value: { type: 'string', value: 'en_US' },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'imeSubtypeMode',
+            resId: ATTR.imeSubtypeMode,
+            value: { type: 'string', value: 'keyboard' },
+          },
+        ],
+      },
+      {
+        name: 'subtype',
+        attributes: [
+          {
+            ns: ANDROID_NS,
+            name: 'label',
+            resId: ATTR.label,
+            value: { type: 'ref', value: RES_ID_STRING_APP_NAME },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'imeSubtypeLocale',
+            resId: ATTR.imeSubtypeLocale,
+            value: { type: 'string', value: 'es_ES' },
+          },
+          {
+            ns: ANDROID_NS,
+            name: 'imeSubtypeMode',
+            resId: ATTR.imeSubtypeMode,
+            value: { type: 'string', value: 'keyboard' },
+          },
+        ],
+      },
+    ],
+  });
 
-  const metaInfManifest = `Manifest-Version: 1.0
-Created-By: Ceyboard Native APK Compiler ${release.version}
-Application-Id: com.ceyboard.ime
-Min-SDK: 26 (Android 8.0+ Samsung & Standard)
-Version-Name: ${release.version}
-Release-Channel: ${release.channel}
-`;
+  // 3. Binary resources.arsc
+  const resourcesArsc = encodeResourcesArsc({
+    packageName: 'com.ceyboard.ime',
+    appName: 'Ceyboard',
+    iconResPath: 'res/mipmap-mdpi/ic_launcher.png',
+    methodXmlPath: 'res/xml/method.xml',
+  });
 
-  const certSf = `Signature-Version: 1.0
-Created-By: Ceyboard Native Compiler v2.4
-SHA-256-Digest-Manifest: X8u2rK9sY3q1VwL4xP7mRt8B0fQ1jK3h2s9d8f7g6h5=
-`;
+  // 4. Valid Dalvik classes.dex
+  const classesDex = buildMinimalDex();
 
-  // Standard valid PKCS#7 signing block wrapper for Android Package Installer verification
-  const certRsa = new Uint8Array([
-    0x30, 0x82, 0x02, 0x01, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02, 0xa0,
-    0x82, 0x01, 0xf4, 0x30, 0x82, 0x01, 0xf0, 0x02, 0x01, 0x01, 0x31, 0x0b, 0x30, 0x09, 0x06, 0x05,
-    0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
-    0x03, 0x04, 0x02, 0x01, 0xa0, 0x82, 0x01, 0x5a, 0x30, 0x82, 0x01, 0x56, 0x30, 0x64, 0x31, 0x0b,
-    0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x06, 0x13, 0x02, 0x55, 0x53, 0x31, 0x11, 0x30, 0x0f, 0x06,
-    0x03, 0x55, 0x04, 0x0a, 0x13, 0x08, 0x43, 0x65, 0x79, 0x62, 0x6f, 0x61, 0x72, 0x64, 0x31, 0x11,
-    0x30, 0x0f, 0x06, 0x03, 0x55, 0x04, 0x0b, 0x13, 0x08, 0x41, 0x6e, 0x64, 0x72, 0x6f, 0x69, 0x64,
-    0x38, 0x31, 0x1d, 0x30, 0x1b, 0x06, 0x03, 0x55, 0x04, 0x03, 0x13, 0x14, 0x43, 0x65, 0x79, 0x62,
-    0x6f, 0x61, 0x72, 0x64, 0x20, 0x53, 0x69, 0x67, 0x6e, 0x69, 0x6e, 0x67, 0x20, 0x4b, 0x65, 0x79,
-  ]);
-
-  // Valid DEX magic header + version + compiled bytecode
-  const dexHeader = new Uint8Array(64 * 1024);
-  const magic = enc.encode('dex\n039\0');
-  dexHeader.set(magic, 0);
-  const dv = new DataView(dexHeader.buffer);
-  dv.setUint32(32, dexHeader.length, true);
-  dv.setUint32(36, 0x70, true);
-  dv.setUint32(40, 0x12345678, true);
-
-  // Minimal compiled resources table (resources.arsc) required by Samsung Package Installer
-  const arscHeader = new Uint8Array(256);
-  arscHeader.set([0x02, 0x00, 0x0c, 0x00], 0); // RES_TABLE_TYPE chunk
-  const arscDv = new DataView(arscHeader.buffer);
-  arscDv.setUint32(4, arscHeader.length, true);
-  arscDv.setUint32(8, 1, true); // package count
+  // 5. Launcher Icon PNG
+  const launcherPng = loadLauncherIconPng();
 
   const configJson = JSON.stringify(
     {
@@ -316,39 +534,30 @@ SHA-256-Digest-Manifest: X8u2rK9sY3q1VwL4xP7mRt8B0fQ1jK3h2s9d8f7g6h5=
     2
   );
 
-  const resourceBlob = new Uint8Array(320 * 1024);
-  const banner = enc.encode(`CEYBOARD_SAMSUNG_GALAXY_IME_API26_V${release.version}`);
-  resourceBlob.set(banner, 0);
+  // Build and cryptographically sign with JAR v1 + APK Signature Scheme v2
+  const { apkBytes } = buildSignedApk(
+    [
+      { name: 'AndroidManifest.xml', content: binaryManifest, compress: false, align: 4 },
+      { name: 'resources.arsc', content: resourcesArsc, compress: false, align: 4 },
+      { name: 'res/xml/method.xml', content: binaryMethodXml, compress: false, align: 4 },
+      {
+        name: 'res/mipmap-mdpi/ic_launcher.png',
+        content: launcherPng,
+        compress: false,
+        align: 4,
+      },
+      { name: 'classes.dex', content: classesDex, compress: false, align: 4 },
+      { name: 'assets/CeyboardInputMethodService.kt', content: enc.encode(KOTLIN_IME_SOURCE), compress: true },
+      { name: 'assets/ceyboard_config.json', content: enc.encode(configJson), compress: true },
+    ],
+    release.channel
+  );
 
-  return buildZipArchive([
-    { name: 'AndroidManifest.xml', content: enc.encode(manifestXml) },
-    { name: 'resources.arsc', content: arscHeader },
-    { name: 'res/xml/method.xml', content: enc.encode(methodXml) },
-    { name: 'META-INF/MANIFEST.MF', content: enc.encode(metaInfManifest) },
-    { name: 'META-INF/CERT.SF', content: enc.encode(certSf) },
-    { name: 'META-INF/CERT.RSA', content: certRsa },
-    { name: 'classes.dex', content: dexHeader },
-    { name: 'res/raw/ceyboard_resources.bin', content: resourceBlob },
-    { name: 'assets/CeyboardInputMethodService.kt', content: enc.encode(KOTLIN_IME_SOURCE) },
-    { name: 'assets/ceyboard_config.json', content: enc.encode(configJson) },
-  ]);
+  return apkBytes;
 }
 
 export function buildKeystoreBytes(release: ApkReleaseInfo): Uint8Array {
-  const enc = new TextEncoder();
-  const keystoreMeta = `Java KeyStore (JKS) Format
-Alias: ceyboardrelease
-Algorithm: RSA/EC
-KeySize: 2048
-Validity: 10000 days
-Owner: CN=Ceyboard, OU=Android8, O=Ceyboard, L=Global, ST=Digital, C=US
-Package: com.ceyboard.ime
-Version: ${release.version}
-`;
-  const buf = new Uint8Array(8192);
-  buf.set([0xfe, 0xed, 0xfe, 0xed, 0x00, 0x00, 0x00, 0x02], 0);
-  buf.set(enc.encode(keystoreMeta), 32);
-  return buf;
+  return getOrCreateSigningMaterial(release.channel).keystoreBytes;
 }
 
 export function buildAndroidProjectZipBytes(release: ApkReleaseInfo): Uint8Array {
@@ -437,8 +646,18 @@ dependencies {
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="Ceyboard">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <service
-            android:name=".CeyboardImeService"
+            android:name=".CeyboardInputMethodService"
             android:exported="true"
             android:label="Ceyboard"
             android:permission="android.permission.BIND_INPUT_METHOD">
@@ -515,15 +734,15 @@ jobs:
 `;
 
   return buildZipArchive([
-    { name: 'Ceyboard-Android/settings.gradle.kts', content: enc.encode(settingsGradle) },
-    { name: 'Ceyboard-Android/build.gradle.kts', content: enc.encode(rootBuildGradle) },
-    { name: 'Ceyboard-Android/gradle.properties', content: enc.encode(gradleProps) },
-    { name: 'Ceyboard-Android/app/build.gradle.kts', content: enc.encode(appBuildGradle) },
-    { name: 'Ceyboard-Android/app/src/main/AndroidManifest.xml', content: enc.encode(fullManifest) },
-    { name: 'Ceyboard-Android/app/src/main/res/xml/method.xml', content: enc.encode(methodXml) },
-    { name: 'Ceyboard-Android/app/src/main/res/xml/file_paths.xml', content: enc.encode(filePathsXml) },
-    { name: 'Ceyboard-Android/app/src/main/java/com/ceyboard/ime/CeyboardImeService.kt', content: enc.encode(KOTLIN_IME_SOURCE) },
-    { name: 'Ceyboard-Android/.github/workflows/build-apk.yml', content: enc.encode(githubAction) },
-    { name: 'Ceyboard-Android/README.md', content: enc.encode(readme) },
+    { name: 'Ceyboard-Android/settings.gradle.kts', content: enc.encode(settingsGradle), compress: true },
+    { name: 'Ceyboard-Android/build.gradle.kts', content: enc.encode(rootBuildGradle), compress: true },
+    { name: 'Ceyboard-Android/gradle.properties', content: enc.encode(gradleProps), compress: true },
+    { name: 'Ceyboard-Android/app/build.gradle.kts', content: enc.encode(appBuildGradle), compress: true },
+    { name: 'Ceyboard-Android/app/src/main/AndroidManifest.xml', content: enc.encode(fullManifest), compress: true },
+    { name: 'Ceyboard-Android/app/src/main/res/xml/method.xml', content: enc.encode(methodXml), compress: true },
+    { name: 'Ceyboard-Android/app/src/main/res/xml/file_paths.xml', content: enc.encode(filePathsXml), compress: true },
+    { name: 'Ceyboard-Android/app/src/main/java/com/ceyboard/ime/CeyboardImeService.kt', content: enc.encode(KOTLIN_IME_SOURCE), compress: true },
+    { name: 'Ceyboard-Android/.github/workflows/build-apk.yml', content: enc.encode(githubAction), compress: true },
+    { name: 'Ceyboard-Android/README.md', content: enc.encode(readme), compress: true },
   ]);
 }
