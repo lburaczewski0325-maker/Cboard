@@ -576,14 +576,15 @@ export default function App() {
         // Trigger primary direct HTTP APK download (Android DownloadManager compatible)
         triggerDirectHttpDownload(compiled.downloadUrl, compiled.filename, false);
 
-        // Automatically start secondary PKCS#12 keystore download alongside the APK build
+        // Automatically start secondary PKCS#12 keystore download after a clean delay
+        // so Android Chrome does not drop or collide with the primary APK prompt
         setTimeout(() => {
           triggerDirectHttpDownload(
             compiled.keystoreDownloadUrl,
             compiled.keystoreFilename,
             true
           );
-        }, 450);
+        }, 1400);
 
         setInstalledVersion(compiled.version);
         setUpdateCheck((prev) => ({ ...prev, hasUpdate: false }));
@@ -608,6 +609,59 @@ export default function App() {
           keystoreFilename: expectedKeystore,
           sha256: '',
           error: err instanceof Error ? err.message : 'APK compilation/download failed.',
+        });
+      }
+    },
+    [preferences.updateChannel]
+  );
+
+  const handleDownloadCogoZip = useCallback(
+    async (channelOverride?: 'stable' | 'beta') => {
+      const channel = channelOverride ?? preferences.updateChannel;
+      const version = channel === 'beta' ? '2.6.0-rc2' : '2.5.1';
+      const filename = `Ceyboard-CodeOnTheGo-v${version}.zip`;
+
+      setDownloadProgress({
+        status: 'downloading',
+        percent: 30,
+        loadedBytes: 0,
+        totalBytes: 0,
+        filename,
+        sha256: '',
+        stageLabel: 'Preparing Code on the Go Gradle 8.2 / Kotlin APK project…',
+      });
+
+      try {
+        const res = await fetch(`/api/apk/download-cogo?channel=${channel}`);
+        if (!res.ok) throw new Error(`Server returned ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        setDownloadProgress({
+          status: 'complete',
+          percent: 100,
+          loadedBytes: blob.size,
+          totalBytes: blob.size,
+          filename,
+          sha256: '',
+          stageLabel: 'Code on the Go project ZIP ready — extract and open in Code on the Go',
+        });
+      } catch (err) {
+        setDownloadProgress({
+          status: 'error',
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          filename,
+          sha256: '',
+          error: err instanceof Error ? err.message : 'Code on the Go project download failed.',
         });
       }
     },
@@ -927,6 +981,7 @@ export default function App() {
                 onUpdatePreferences={handleUpdatePreferences}
                 downloadProgress={downloadProgress}
                 onDownloadApk={handleDownloadApk}
+                onDownloadCogoZip={handleDownloadCogoZip}
                 onDownloadProjectZip={handleDownloadProjectZip}
                 updateCheck={updateCheck}
                 onCheckForUpdates={handleCheckForUpdates}

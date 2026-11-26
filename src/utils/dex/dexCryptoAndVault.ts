@@ -1031,7 +1031,8 @@ export function emitVaultCryptoTranslatorClasses(
       );
       a.label('no_dash');
       a.agetByte(a.v(4), a.v(0), a.v(3));
-      a.andIntLit8(a.v(4), a.v(4), 0xff); // unsigned 0..255
+      a.constInt(a.v(5), 0xff);
+      a.andInt(a.v(4), a.v(4), a.v(5)); // unsigned 0..255
       a.ushrIntLit8(a.v(5), a.v(4), 4);
       a.invokeVirtual([a.v(1), a.v(5)], 'Ljava/lang/String;', 'charAt', ['I'], 'C');
       a.moveResult(a.v(5));

@@ -13,6 +13,7 @@ import {
   verifyApkIntegrity as baseVerifyApkIntegrity,
 } from './apkSigner.ts';
 import { buildCeyboardDexProgram } from './ceyboardDexProgram.ts';
+import { buildCodeOnTheGoProjectZipBytes } from './codeOnTheGoProject.ts';
 import { verifyDexBytecode } from './dexVerifier.ts';
 
 export { buildZipArchive, crc32 };
@@ -597,6 +598,19 @@ export function buildCeyboardApkBytes(
 
 export function buildKeystoreBytes(release: ApkReleaseInfo): Uint8Array {
   return getOrCreateSigningMaterial(release.channel).keystoreBytes;
+}
+
+export function buildCodeOnTheGoProjectBytes(
+  release: ApkReleaseInfo,
+  serverUrl = process.env.APP_URL || 'https://ais-dev-rmevzkoipr5v5xbx4j4mx6-300696030601.us-east1.run.app',
+  packageName = 'com.ceyboard.ime'
+): Uint8Array {
+  return buildCodeOnTheGoProjectZipBytes({
+    release,
+    serverUrl,
+    packageName,
+    launcherPng: loadLauncherIconPng(),
+  });
 }
 
 export function buildAndroidProjectZipBytes(release: ApkReleaseInfo): Uint8Array {

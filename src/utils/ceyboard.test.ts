@@ -25,6 +25,7 @@ import {
   checkApkUpdate,
   compareSemver,
   buildCeyboardApkBytes,
+  buildCodeOnTheGoProjectBytes,
   buildKeystoreBytes,
   buildAndroidProjectZipBytes,
   verifyApkIntegrity,
@@ -279,10 +280,98 @@ test('APK compiler compiles full native Android 8.0+ InputMethodService classes.
     );
     assert.equal(typeof ksInfo, 'string');
 
+    // Verify AndroidManifest.xml and res/xml/method.xml RES_XML_RESOURCE_MAP_TYPE are strictly sorted ascending
+    for (const relXml of ['AndroidManifest.xml', 'res/xml/method.xml']) {
+      const xmlBuf = fs.readFileSync(path.join(extractDir, relXml));
+      const dv = new DataView(xmlBuf.buffer, xmlBuf.byteOffset, xmlBuf.byteLength);
+      const stringPoolSize = dv.getUint32(8 + 4, true);
+      const resMapOff = 8 + stringPoolSize;
+      assert.equal(dv.getUint16(resMapOff, true), 0x0180);
+      const resMapSize = dv.getUint32(resMapOff + 4, true);
+      const resCount = (resMapSize - 8) / 4;
+      for (let i = 1; i < resCount; i++) {
+        const prevId = dv.getUint32(resMapOff + 8 + (i - 1) * 4, true);
+        const curId = dv.getUint32(resMapOff + 8 + i * 4, true);
+        assert.equal(curId > prevId, true, `${relXml} resource map not sorted ascending at ${i}`);
+      }
+    }
+
+    // Verify APK Signature Scheme v2 & v3 use 0x0103 (RSA-PKCS1-v1.5-SHA256) and v3 minSdk=28
+    const apkDv = new DataView(apkBytes.buffer, apkBytes.byteOffset, apkBytes.byteLength);
+    const cdOff = integrity.cdOffset;
+    const blkSz = Number(apkDv.getBigUint64(cdOff - 24, true));
+    let cur = cdOff - 8 - blkSz + 8;
+    const pairsEnd = cdOff - 24;
+    let foundV2 = false;
+    let foundV3 = false;
+    while (cur + 12 <= pairsEnd) {
+      const pLen = Number(apkDv.getBigUint64(cur, true));
+      const pId = apkDv.getUint32(cur + 8, true);
+      if (pId === 0x7109871a || pId === 0xf05368c0) {
+        const signerStart = cur + 12 + 8;
+        const signedLen = apkDv.getUint32(signerStart, true);
+        const algId = apkDv.getUint32(signerStart + 4 + 8, true);
+        assert.equal(algId, 0x0103);
+        if (pId === 0xf05368c0) {
+          assert.equal(apkDv.getUint32(signerStart + 4 + signedLen, true), 28);
+          foundV3 = true;
+        } else {
+          foundV2 = true;
+        }
+      }
+      cur += 8 + pLen;
+    }
+    assert.equal(foundV2 && foundV3, true);
+
     const projectZip = buildAndroidProjectZipBytes(APK_RELEASES.stable);
     assert.equal(projectZip[0], 0x50);
     assert.equal(projectZip[1], 0x4b);
     assert.equal(projectZip.length > 2_000, true);
+
+    // Verify Code on the Go (AndroidIDE) backup project ZIP contents and error-free Gradle/Kotlin configuration
+    const cogoZip = buildCodeOnTheGoProjectBytes(APK_RELEASES.stable, 'https://ceyboard.test');
+    const cogoPath = path.join(tmpDir, 'cogo.zip');
+    const cogoDir = path.join(tmpDir, 'cogo-extracted');
+    fs.writeFileSync(cogoPath, cogoZip);
+    execFileSync('unzip', ['-q', cogoPath, '-d', cogoDir], { stdio: 'pipe' });
+
+    const requiredCogoFiles = [
+      'Ceyboard/settings.gradle.kts',
+      'Ceyboard/build.gradle.kts',
+      'Ceyboard/gradle.properties',
+      'Ceyboard/gradle/wrapper/gradle-wrapper.properties',
+      'Ceyboard/gradlew',
+      'Ceyboard/app/build.gradle.kts',
+      'Ceyboard/app/src/main/AndroidManifest.xml',
+      'Ceyboard/app/src/main/res/values/strings.xml',
+      'Ceyboard/app/src/main/res/xml/method.xml',
+      'Ceyboard/app/src/main/res/mipmap-mdpi/ic_launcher.png',
+      'Ceyboard/app/src/main/java/com/ceyboard/ime/CeyboardVault.kt',
+      'Ceyboard/app/src/main/java/com/ceyboard/ime/CeyboardCrypto.kt',
+      'Ceyboard/app/src/main/java/com/ceyboard/ime/CeyboardTranslator.kt',
+      'Ceyboard/app/src/main/java/com/ceyboard/ime/CeyboardInputMethodService.kt',
+      'Ceyboard/app/src/main/java/com/ceyboard/ime/MainActivity.kt',
+      'Ceyboard/README_CODE_ON_THE_GO.md',
+    ];
+    for (const rel of requiredCogoFiles) {
+      assert.equal(fs.existsSync(path.join(cogoDir, rel)), true, `Missing CoGo file: ${rel}`);
+    }
+
+    const cogoManifest = fs.readFileSync(
+      path.join(cogoDir, 'Ceyboard/app/src/main/AndroidManifest.xml'),
+      'utf8'
+    );
+    assert.equal(/\bpackage\s*=/.test(cogoManifest), false, 'AGP 8+ manifest must not have package=');
+    assert.equal(cogoManifest.includes('android.permission.BIND_INPUT_METHOD'), true);
+
+    const cogoAppGradle = fs.readFileSync(
+      path.join(cogoDir, 'Ceyboard/app/build.gradle.kts'),
+      'utf8'
+    );
+    assert.equal(cogoAppGradle.includes('namespace = "com.ceyboard.ime"'), true);
+    assert.equal(cogoAppGradle.includes('compileSdk = 34'), true);
+    assert.equal(cogoAppGradle.includes('jvmTarget = "17"'), true);
+    assert.equal(cogoAppGradle.includes('androidx.'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

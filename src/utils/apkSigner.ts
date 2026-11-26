@@ -9,7 +9,7 @@ const APK_SIG_BLOCK_MAGIC = Buffer.from('APK Sig Block 42', 'ascii');
 const APK_SIGNATURE_SCHEME_V2_BLOCK_ID = 0x7109871a;
 const APK_SIGNATURE_SCHEME_V3_BLOCK_ID = 0xf05368c0;
 const VERITY_PADDING_BLOCK_ID = 0x42726577;
-const SIGNATURE_RSA_PKCS1_V15_WITH_SHA256 = 0x0104;
+const SIGNATURE_RSA_PKCS1_V15_WITH_SHA256 = 0x0103;
 const ONE_MB = 1024 * 1024;
 
 export interface SigningMaterial {
@@ -287,8 +287,8 @@ export function buildSignedApk(
   const v2PairBody = concatBytes([u32le(APK_SIGNATURE_SCHEME_V2_BLOCK_ID), v2BlockValue]);
   const v2Pair = concatBytes([u64le(v2PairBody.length), v2PairBody]);
 
-  // Build APK Signature Scheme v3 block (0xf05368c0, API 26..0x7fffffff)
-  const MIN_SDK = 26;
+  // Build APK Signature Scheme v3 block (0xf05368c0, API 28..0x7fffffff per apksigner standard)
+  const MIN_SDK = 28;
   const MAX_SDK = 0x7fffffff;
   const v3SignedData = concatBytes([
     digestsSeq,
@@ -419,9 +419,24 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
           const certDer = signedData.subarray(certsOffset + 8, certsOffset + 8 + certLen);
 
           // In v3, signer has extra 8 bytes (minSdk + maxSdk) between signedData and signatures
+          let v3SdkOk = true;
+          if (isV3) {
+            const signedSdkOffset = 4 + digestsSeqLen + 4 + certsSeqLen;
+            const signedMinSdk = sdv.getUint32(signedSdkOffset, true);
+            const signedMaxSdk = sdv.getUint32(signedSdkOffset + 4, true);
+            const outerMinSdk = view.getUint32(signedDataStart + signedDataLen, true);
+            const outerMaxSdk = view.getUint32(signedDataStart + signedDataLen + 4, true);
+            v3SdkOk =
+              signedMinSdk === outerMinSdk &&
+              signedMaxSdk === outerMaxSdk &&
+              outerMinSdk >= 28 &&
+              outerMaxSdk >= outerMinSdk;
+          }
+
           const sigsOffset = signedDataStart + signedDataLen + (isV3 ? 8 : 0);
           const sigsSeqLen = view.getUint32(sigsOffset, true);
           const sigItemLen = view.getUint32(sigsOffset + 4, true);
+          const sigAlgId = view.getUint32(sigsOffset + 8, true);
           const sigBytesLen = view.getUint32(sigsOffset + 12, true);
           const sigBytes = apkBytes.subarray(sigsOffset + 16, sigsOffset + 16 + sigBytesLen);
 
@@ -446,7 +461,9 @@ export function verifyApkIntegrity(apkBytes: Uint8Array): ApkIntegrityReport {
             firstDigestLen > 0 &&
             sigItemLen > 0 &&
             certsSeqLen > 0 &&
+            v3SdkOk &&
             digestAlg === SIGNATURE_RSA_PKCS1_V15_WITH_SHA256 &&
+            sigAlgId === SIGNATURE_RSA_PKCS1_V15_WITH_SHA256 &&
             sigOk &&
             certMatchesPub &&
             digestMatches

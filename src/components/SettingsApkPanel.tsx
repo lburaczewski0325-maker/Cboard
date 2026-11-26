@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Code2,
   Copy,
   Download,
   FolderArchive,
@@ -37,6 +38,7 @@ interface SettingsApkPanelProps {
     channel?: 'stable' | 'beta',
     variant?: 'standard' | 'galaxy'
   ) => Promise<void>;
+  onDownloadCogoZip: (channel?: 'stable' | 'beta') => Promise<void>;
   onDownloadProjectZip: (channel?: 'stable' | 'beta') => Promise<void>;
   updateCheck: UpdateCheckState;
   onCheckForUpdates: (simulateOlderVersion?: string) => Promise<void>;
@@ -56,6 +58,7 @@ export function SettingsApkPanel({
   onUpdatePreferences,
   downloadProgress,
   onDownloadApk,
+  onDownloadCogoZip,
   onDownloadProjectZip,
   updateCheck,
   onCheckForUpdates,
@@ -209,12 +212,23 @@ export function SettingsApkPanel({
 
           <button
             type="button"
+            data-testid="download-cogo-btn"
+            onClick={() => void onDownloadCogoZip(preferences.updateChannel)}
+            disabled={isBusy}
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 text-center cursor-pointer"
+          >
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Code on the Go APK Project (.zip)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void onDownloadProjectZip(preferences.updateChannel)}
             disabled={isBusy}
             className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-800 dark:text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
           >
             <FolderArchive className="w-3.5 h-3.5 shrink-0" />
-            <span>Android 15/16 Project (.zip)</span>
+            <span>Android Studio Project (.zip)</span>
           </button>
 
           <button
@@ -292,7 +306,8 @@ export function SettingsApkPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-400">
                   <span className="inline-flex items-center gap-1 font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    APK &amp; release keystore downloaded to device storage
+                    {downloadProgress.stageLabel ||
+                      'APK & release keystore downloaded to device storage'}
                   </span>
                   {downloadProgress.sha256 && (
                     <span className="font-mono text-slate-500 dark:text-zinc-500 truncate max-w-[180px]">
@@ -392,6 +407,34 @@ export function SettingsApkPanel({
               <span>{copiedAdb ? 'Copied ADB' : 'Copy PC ADB Command'}</span>
             </button>
           </div>
+        </div>
+
+        {/* Backup Option: Code on the Go (On-Device APK Builder) */}
+        <div
+          data-testid="code-on-the-go-card"
+          className="mt-3 p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-900/60 space-y-2"
+        >
+          <div className="flex items-start gap-2">
+            <Code2 className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                Backup Option: Build Directly on Your Phone with Code on the Go
+              </p>
+              <p className="text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+                Pre-configured for <strong>Code on the Go</strong> (Gradle 8.2, AGP 8.2.2, Kotlin 1.9.22, JDK 17, <code className="font-mono">compileSdk 34</code>) with <strong>zero external library dependencies</strong> so it builds an installable keyboard APK cleanly on your device.
+              </p>
+            </div>
+          </div>
+          <ol className="list-decimal pl-5 space-y-1 text-[11px] text-slate-700 dark:text-zinc-300 leading-relaxed">
+            <li>
+              Tap <strong>Code on the Go APK Project (.zip)</strong> above and extract the{' '}
+              <code className="font-mono">Ceyboard</code> folder into{' '}
+              <code className="font-mono">AndroidIDEProjects/</code>.
+            </li>
+            <li>
+              Open <strong>Code on the Go → Open Project</strong>, choose <code className="font-mono">Ceyboard</code>, wait for sync, and tap <strong>Run (▶)</strong> to compile and install natively.
+            </li>
+          </ol>
         </div>
 
         {/* Auto-Update Check Result */}

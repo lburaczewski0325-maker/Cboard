@@ -308,7 +308,8 @@ export function encodeBinaryXml(
   const resIds: number[] = [];
   const stringIndex = new Map<string, number>();
 
-  for (const [name, resId] of resAttrMap.entries()) {
+  const sortedResAttrs = [...resAttrMap.entries()].sort((a, b) => a[1] - b[1]);
+  for (const [name, resId] of sortedResAttrs) {
     stringIndex.set(name, poolStrings.length);
     poolStrings.push(name);
     resIds.push(resId);

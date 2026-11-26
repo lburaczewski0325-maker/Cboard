@@ -9,6 +9,7 @@ import {
   APK_RELEASES,
   buildAndroidProjectZipBytes,
   buildCeyboardApkBytes,
+  buildCodeOnTheGoProjectBytes,
   buildKeystoreBytes,
   checkApkUpdate,
   type UpdateChannel,
@@ -371,13 +372,32 @@ async function startServer() {
       variant
     );
 
+    const total = bytes.length;
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('ETag', `"${sha256}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-APK-SHA256', sha256);
     res.setHeader('X-APK-Version', release.version);
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+      const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+      const start = startStr ? parseInt(startStr, 10) : 0;
+      const end = endStr ? Math.min(parseInt(endStr, 10), total - 1) : total - 1;
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && end < total) {
+        const chunk = bytes.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(chunk.length));
+        res.end(Buffer.from(chunk));
+        return;
+      }
+    }
+
+    res.setHeader('Content-Length', String(total));
     res.end(Buffer.from(bytes));
   });
 
@@ -410,6 +430,23 @@ async function startServer() {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(bytes.length));
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(Buffer.from(bytes));
+  });
+
+  // Backup option: Download ready-to-build Code on the Go (AndroidIDE) APK project ZIP
+  app.get('/api/apk/download-cogo', (req, res) => {
+    const channel: UpdateChannel = req.query.channel === 'beta' ? 'beta' : 'stable';
+    const variant = normalizeVariant(req.query.variant);
+    const packageName = variant === 'galaxy' ? 'com.ceyboard.ime.kb' : 'com.ceyboard.ime';
+    const release = APK_RELEASES[channel] ?? APK_RELEASES.stable;
+    const bytes = buildCodeOnTheGoProjectBytes(release, resolveServerUrl(req), packageName);
+    const filename = `Ceyboard-CodeOnTheGo-v${release.version}.zip`;
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
     res.end(Buffer.from(bytes));
   });
 
