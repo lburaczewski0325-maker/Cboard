@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Camera, Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { validatePublicKey, type IdentityKeyPair, type SavedKeyEntry } from '../utils/crypto';
+import { QrScannerModal } from './QrScannerModal';
 
 interface KeyVaultPanelProps {
   myIdentity: IdentityKeyPair | null;
@@ -26,6 +27,7 @@ export function KeyVaultPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedOwn, setCopiedOwn] = useState(false);
   const [copiedPeerId, setCopiedPeerId] = useState<string | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
 
   const handleCopyOwnKey = async () => {
     if (!myIdentity) return;
@@ -183,10 +185,20 @@ export function KeyVaultPanel({
               />
             </div>
 
-            <div className="flex items-end">
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowScanner(true)}
+                title="Scan QR Code"
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+              >
+                <Camera className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                <span className="hidden sm:inline">Scan QR</span>
+              </button>
+
               <button
                 type="submit"
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Add Key</span>
@@ -287,6 +299,16 @@ export function KeyVaultPanel({
           </div>
         )}
       </section>
+
+      {showScanner && (
+        <QrScannerModal
+          onClose={() => setShowScanner(false)}
+          onScanSuccess={(scannedText) => {
+            setNewKeyInput(scannedText);
+            setShowScanner(false);
+          }}
+        />
+      )}
     </div>
   );
 }
